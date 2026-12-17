@@ -133,6 +133,8 @@ def load_config() -> dict:
             cfg["update_repo"] = (RES_DIR / "update_repo.txt").read_text("utf-8").strip()
         except OSError:
             pass
+    if not cfg.get("update_repo"):  # на всякий случай — официальный проект автора
+        cfg["update_repo"] = "Fu11Eg0/poe2-ritual-pricer"
     CONFIG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
     return cfg
 
