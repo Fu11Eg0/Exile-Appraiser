@@ -1,0 +1,50 @@
+# Автоматическая сборка установщика для Windows.
+# Срабатывает, когда ты публикуешь релиз на GitHub: через ~5 минут к релизу добавятся
+# PoE2RitualPricer-Setup-X.Y.Z.exe (установщик) и PoE2RitualPricer-portable-X.Y.Z.zip.
+name: Windows installer
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build exe (PyInstaller)
+        shell: cmd
+        run: build_exe.bat
+
+      - name: Build installer (Inno Setup) and portable zip
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $v = (Get-Content VERSION).Trim()
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$v" installer.iss
+          Compress-Archive -Path dist\PoE2RitualPricer -DestinationPath "dist\PoE2RitualPricer-portable-$v.zip"
+
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = Get-ChildItem dist\*.exe, dist\*portable*.zip | ForEach-Object { $_.FullName }
+          gh release upload "${{ github.event.release.tag_name }}" $files --clobber
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PoE2RitualPricer-windows
+          path: |
+            dist/*.exe
+            dist/*portable*.zip

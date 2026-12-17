@@ -1,0 +1,902 @@
+"""PoE 2 Ritual Price Checker.
+
+Запуск с ярлыка открывает панель со всеми настройками; крестик прячет её в трей.
+Клавиши по умолчанию (меняются в панели, вкладка «Клавиши»):
+Alt + ]   — показать цены (повторное нажатие — спрятать)
+Alt + [   — выбрать область окна награды
+Esc       — спрятать цены
+Alt + \\   — обновить цены с poe.ninja
+Alt + .   — открыть панель
+Alt + D   — отладка
+Alt + End — выйти
+"""
+import copy
+import ctypes
+import os
+import json
+import logging
+import queue
+import sys
+import threading
+import time
+import tkinter as tk
+from pathlib import Path
+
+from paths import DATA_DIR, FROZEN, RES_DIR
+from i18n import tr
+
+APP_DIR = DATA_DIR                      # настройки, кэш, лог, отладка
+CONFIG_FILE = DATA_DIR / "config.json"
+CACHE_DIR = DATA_DIR / "cache"
+
+
+def hk(mods, vk, name):
+    return {"mods": mods, "vk": vk, "name": name}
+
+
+# vk — виртуальный код клавиши Windows (физическая кнопка, на русской раскладке ] — это «ъ»)
+DEFAULT_HOTKEYS = {
+    "scan":     hk(["alt"], 0xDD, "]"),
+    "select":   hk(["alt"], 0xDB, "["),
+    "hide":     hk([], 0x1B, "Esc"),
+    "refresh":  hk(["alt"], 0xDC, "\\"),
+    "settings": hk(["alt"], 0xBE, "."),
+    "quit":     hk(["alt"], 0x23, "End"),
+    "debug":    hk(["alt"], 0x44, "D"),
+}
+
+DEFAULT_CONFIG = {
+    "league": "auto",
+    "region": None,
+    "cell_px": None,
+    "match_threshold": 0.80,
+    "overlay_seconds": 20,
+    "refresh_minutes": 10,       # цены подтягиваются при запуске и потом каждые N минут
+    # off — только по нажатию; after_hotkey — после нажатия следить за рероллами,
+    # пока окно открыто; always — само показывать цены, когда окно ритуала открыто
+    "auto_mode": "after_hotkey",
+    "auto_interval": 0.25,
+    "hotkeys": DEFAULT_HOTKEYS,
+    # Цвета: золото от jackpot_div дивайнов, зелёный от good_chaos, голубой от mid_chaos,
+    # всё что дешевле mid_chaos — красный
+    "tiers": {"jackpot_div": 2.0, "good_chaos": 5, "mid_chaos": 1},
+    "price_currency": "chaos",   # в чём писать цены: chaos / exalted / divine
+    "read_stacks": True,         # читать число в стопке и умножать цену
+    "colors": {"jackpot": "#FFC832", "good": "#35E07A", "mid": "#8AB4F8", "trash": "#FF5050"},
+    "label_font_size": 0,        # 0 — подбирается по размеру клетки
+    "label_position": "inside",  # inside — внизу предмета, below — под предметом
+    "show_summary": True,
+    "hide_trash": False,
+    # оверлей
+    "palette": "ritual",
+    "overlay_glow": True,
+    "jackpot_pulse": True,
+    "label_alpha": 0.82,
+    "show_trend": True,          # ▲▼ — цена за неделю выросла/упала больше чем на 15%
+    "show_confidence": True,     # ? — мало лотов на рынке, цена может быть неточной
+    "show_on_capture": False,    # True — оверлей виден в OBS / на записи
+    "overlay_scale": 1.0,        # размер оверлея: 0.7–1.6
+    "compact_mode": False,       # только рамка и короткая цена
+    "custom_palettes": {},       # свои и загруженные палитры: {имя: цвета}
+    # звук джекпота
+    "sound_enabled": True,
+    "sound_file": "",            # пусто — стандартный мягкий колокольчик
+    "sound_volume": 0.6,
+    "auto_find_window": True,    # искать окно ритуала на экране автоматически
+    "update_repo": "",           # владелец/репозиторий на GitHub, откуда брать обновления
+    "auto_check_updates": True,
+    "guide_done": False,         # гайд для новичков уже показан
+    "language": "auto",          # auto (по языку Windows) / ru / en
+    "exchange_types": ["Ritual", "Currency", "Essences", "SoulCores", "Runes",
+                       "Abyss", "Fragments", "UncutGems", "Idols", "Breach",
+                       "Delirium", "Expedition", "LineageSupportGems"],
+    "unique_types": ["UniqueWeapons", "UniqueArmours", "UniqueAccessories", "UniqueFlasks",
+                     "UniqueCharms", "UniqueJewels", "UniqueSanctumRelics", "UniqueTablets"],
+}
+
+_handlers = [logging.FileHandler(APP_DIR / "app.log", mode="w", encoding="utf-8")]
+if sys.stderr:  # при запуске без консоли (ярлык / pythonw) пишем только в app.log
+    _handlers.append(logging.StreamHandler())
+logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S",
+                    handlers=_handlers)
+log = logging.getLogger("app")
+
+
+def load_config() -> dict:
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    if CONFIG_FILE.exists():
+        try:
+            user = json.loads(CONFIG_FILE.read_text("utf-8"))
+            user.pop("tiers_ex", None)  # старый формат
+            if user.get("refresh_minutes") == 60:  # старое значение по умолчанию
+                user["refresh_minutes"] = 10
+            if user.get("auto_interval") == 0.35:
+                user["auto_interval"] = 0.25
+            hot = copy.deepcopy(DEFAULT_HOTKEYS)
+            saved = user.pop("hotkeys", {})
+            if saved.get("settings") == {"mods": ["alt"], "vk": 0x4F, "name": "O"}:
+                saved.pop("settings")  # старое значение по умолчанию -> новое Alt + .
+            for action, b in saved.items():
+                if action in hot and (b is None or "vk" in b):  # старый формат (sc) — сбрасываем
+                    hot[action] = b
+            colors = {**cfg["colors"], **user.pop("colors", {})}
+            if {k: v.upper() for k, v in colors.items()} == {"jackpot": "#FFD166", "good": "#E0B04F",
+                                                             "mid": "#B5B5B5", "trash": "#6E6E6E"}:
+                colors.update(jackpot="#FFE27A", good="#D08A2A")   # старая «золотая» палитра сливалась
+            cfg.update(user)
+            cfg["hotkeys"] = hot
+            cfg["colors"] = colors
+        except Exception as e:
+            log.error("config.json повреждён (%s) — беру настройки по умолчанию", e)
+    if not cfg.get("update_repo"):  # репозиторий автора, зашитый в релиз (update_repo.txt)
+        try:
+            cfg["update_repo"] = (RES_DIR / "update_repo.txt").read_text("utf-8").strip()
+        except OSError:
+            pass
+    CONFIG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
+    return cfg
+
+
+IPC_PORT = 47219
+
+
+def already_running() -> bool:
+    """Если программа уже запущена — просим её показать панель и выходим."""
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", IPC_PORT), timeout=0.5) as sock:
+            sock.sendall(b"show")
+            return sock.recv(16) == b"ritual-ok"  # ответила именно наша программа
+
+    except OSError:
+        return False
+
+
+class App:
+    def __init__(self):
+        if sys.platform == "win32":
+            try:  # реальные пиксели, иначе при масштабе 125–150% всё съедет
+                ctypes.windll.shcore.SetProcessDpiAwareness(2)
+            except Exception:
+                ctypes.windll.user32.SetProcessDPIAware()
+        from overlay import Overlay
+        import theme
+        if sys.platform == "win32":  # своя иконка на панели задач, а не иконка Python
+            try:
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PoE2RitualPricer")
+            except Exception:
+                pass
+        self.app_dir, self.cache_dir = APP_DIR, CACHE_DIR
+        from updater import local_version
+        self.version = local_version()
+        try:  # файл иконки для ярлыков — пересоздаём, если рисунок обновился
+            from tray import save_ico
+            ico, src = APP_DIR / "icon.ico", RES_DIR / "VERSION"
+            if not ico.exists() or (src.exists() and ico.stat().st_mtime < src.stat().st_mtime):
+                save_ico(ico)
+        except Exception:
+            pass
+        self.cfg = load_config()
+        import i18n
+        i18n.set_language(self.cfg.get("language", "auto"))   # до импорта окон с подписями
+        self.root = tk.Tk()
+        self.root.withdraw()
+        theme.apply(self.root)
+        self.overlay = None
+        if sys.platform == "win32":
+            try:
+                from overlay_layered import LayeredOverlay
+                self.overlay = LayeredOverlay(self.root, self.cfg.get("show_on_capture", False))
+            except Exception as e:
+                log.warning("Красивый оверлей недоступен (%s) — простой режим", e)
+        if self.overlay is None:
+            self.overlay = Overlay(self.root)
+            self.overlay.set_show_on_capture(self.cfg.get("show_on_capture", False))
+        self._sound_path = None
+        self._last_jackpots = set()
+        self.q: queue.Queue = queue.Queue()
+        self.scan_lock = threading.Lock()
+        self.db = self.matcher = None
+        self.price_error = None
+        self.update_info, self.update_checked = None, False
+        self.last_snapshot = None    # последний скан для главной страницы панели
+        self.capture_target = None   # окно настроек, ждущее новую комбинацию
+        self.settings_win = None
+        self._last_fire: dict[str, float] = {}
+
+        # Состояние автоскана
+        self.watching = False        # режим after_hotkey: следим после нажатия
+        self.shown_hits = []         # что сейчас нарисовано
+        self.last_frame = None       # кадр, по которому был последний скан
+        self.need_baseline = False
+        self.empty_streak = 0
+
+        log.info("Оверлей %s скриншотов", "исключён из" if self.overlay.capture_safe
+                 else "попадает на (старая Windows) — перед сканом будет прятаться на миг")
+        from tray import Tray
+        from dashboard import Dashboard
+        self.dashboard = Dashboard(self)
+        self.tray = Tray(self)
+        self.tray.start()
+        self._start_ipc()
+        if "--tray" not in sys.argv:  # запуск с ярлыка — сразу показываем панель
+            self.root.after(100, self.dashboard.show)
+            if not self.cfg.get("guide_done"):
+                self.root.after(700, self.open_guide)
+        if self.cfg.get("auto_check_updates") and self.cfg.get("update_repo"):
+            self.root.after(5000, self.check_updates)
+        threading.Thread(target=self._init_prices, daemon=True).start()
+        threading.Thread(target=self._price_loop, daemon=True).start()
+        threading.Thread(target=self._watch_loop, daemon=True).start()
+        self._hook_keys()
+        import status
+        status.check_stacks_async()
+        self.root.after(50, self._poll)
+        self.root.after(1500, self._status_tick)
+
+    def _status_tick(self):
+        """Раз в 5 секунд: цвет иконки в трее и индикаторы на главной странице панели."""
+        import status
+        try:
+            self.tray.set_state(*status.tray_state(self))
+            if self.root.winfo_viewable():
+                self.dashboard.refresh_indicators()
+        except Exception:
+            log.exception("Ошибка обновления состояния")
+        self.root.after(5000, self._status_tick)
+
+    def _start_ipc(self):
+        import socket
+
+        def serve():
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                srv.bind(("127.0.0.1", IPC_PORT))
+            except OSError:
+                return
+            srv.listen(2)
+            while True:
+                conn, _ = srv.accept()
+                with conn:
+                    if conn.recv(16) == b"show":
+                        conn.sendall(b"ritual-ok")
+                        self.q.put(("settings",))
+
+        threading.Thread(target=serve, daemon=True).start()
+
+    # ---------- обновления ----------
+    def check_updates(self, manual=False):
+        def work():
+            import updater
+            try:
+                info = updater.check(self.cfg.get("update_repo", ""))
+                self.q.put(("update", info, None, manual))
+            except Exception as e:
+                log.warning("Проверка обновлений: %s", e)
+                self.q.put(("update", None, str(e) if manual else None, manual))
+        threading.Thread(target=work, daemon=True).start()
+
+    def install_update(self, info):
+        if FROZEN:  # версия-.exe обновляется новым установщиком со страницы релиза
+            import webbrowser
+            webbrowser.open(f"https://github.com/{self.cfg.get('update_repo')}/releases/latest")
+            self.q.put(("update", None, tr("Открыл страницу релиза — скачай и запусти новый установщик "
+                                        "(настройки сохранятся)"), True))
+            return
+
+        def work():
+            import updater
+            try:
+                updater.download_and_install(info)
+                self.q.put(("restart_after_update",))
+            except Exception as e:
+                log.error("Обновление не установлено: %s", e)
+                self.q.put(("update", None, tr("Обновление не установлено: {e}").format(e=e), True))
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_settings_changed(self, what=None):
+        if what == "league":
+            log.info("Лига: %s", self.cfg.get("league"))
+            self.db = self.matcher = None
+            threading.Thread(target=self._init_prices, args=(True,), daemon=True).start()
+        elif what == "scan":
+            self.on_auto_mode_changed()
+        elif what == "capture":
+            self.overlay.set_show_on_capture(self.cfg.get("show_on_capture", False))
+        elif what == "sound":
+            self._sound_path = None
+
+    def play_jackpot(self, force=False):
+        if not (self.cfg.get("sound_enabled", True) or force):
+            return
+        import sound
+        if self._sound_path is None:
+            self._sound_path = sound.prepare(self.cfg.get("sound_file") or None,
+                                             float(self.cfg.get("sound_volume", 0.6)))
+        sound.play(self._sound_path)
+
+    def _auto_find(self, quiet=False):
+        """Ищет окно ритуала на всём мониторе. Возвращает True, если область обновлена."""
+        if not self.cfg.get("auto_find_window", True) or not self.matcher:
+            return False
+        import mss
+        import numpy as np
+        import finder
+        with mss.mss() as sct:
+            mon = sct.monitors[1]
+            full = np.ascontiguousarray(np.array(sct.grab(mon))[:, :, :3])
+        r = finder.find(full, self.matcher)
+        if not r:
+            return False
+        r = [r[0] + mon["left"], r[1] + mon["top"], r[2], r[3]]
+        if r != self.cfg.get("region"):
+            self.cfg["region"] = r
+            self.cfg["cell_px"] = None
+            self.save()
+            log.info("Область окна ритуала найдена автоматически: %s", r)
+            if not quiet:
+                self.q.put(("msg", tr("Окно ритуала найдено автоматически"), "#35E07A", 2))
+            self.q.put(("status",))
+        return True
+
+    def open_guide(self):
+        from guide import Guide
+        Guide(self)
+
+    def open_log(self):
+        import os
+        try:
+            os.startfile(str(APP_DIR / "app.log"))
+        except Exception:
+            pass
+
+    def save(self):
+        CONFIG_FILE.write_text(json.dumps(self.cfg, ensure_ascii=False, indent=2), "utf-8")
+
+    def default_hotkeys(self):
+        return copy.deepcopy(DEFAULT_HOTKEYS)
+
+    # ---------- цены ----------
+    def _init_prices(self, force=True):
+        """При запуске всегда берём свежие цены (если poe.ninja недоступен — последний кэш)."""
+        from prices import PriceDB
+        from matcher import Matcher
+        try:
+            self.q.put(("msg", tr("Загружаю цены с poe.ninja…"), "#FFFFFF", 0))
+            db = PriceDB(self.cfg, CACHE_DIR)
+            db.load(force=force)
+            m = Matcher(db.entries)
+            self.db, self.matcher = db, m
+            self.price_error = None
+            self.q.put(("msg", tr("Цены готовы: {n} предметов • {league} • 1 div = {c}c").format(
+                n=len(db.entries), league=db.league, c=f"{db.chaos_per_div:.0f}"), "#35E07A", 4))
+            self.q.put(("status",))
+        except Exception as e:
+            log.exception("Ошибка загрузки цен")
+            self.price_error = e
+            self.q.put(("msg", tr("Ошибка загрузки цен: {e}").format(e=e), "#FF5050", 8))
+
+    def refresh_prices(self, announce=False):
+        """Тихое обновление цен в фоне: цены меняются прямо в загруженных шаблонах."""
+        if not self.db or not self.matcher:
+            return self._init_prices(True)
+        try:
+            self.db.load(force=True)
+            added = self.matcher.update_prices(self.db.entries)
+            if added:  # на poe.ninja появились новые предметы — перечитываем шаблоны
+                from matcher import Matcher
+                log.info("Новых предметов: %d — обновляю шаблоны", added)
+                self.matcher = Matcher(self.db.entries)
+            log.info("Цены обновлены (%s)", time.strftime("%H:%M"))
+            self.q.put(("status",))
+            if announce:
+                self.q.put(("msg", tr("Цены обновлены • 1 div = {c}c").format(c=f"{self.db.chaos_per_div:.0f}"), "#35E07A", 3))
+        except Exception as e:
+            log.warning("Не удалось обновить цены: %s", e)
+            if announce:
+                self.q.put(("msg", tr("Не удалось обновить цены: {e}").format(e=e), "#FF5050", 5))
+
+    def _price_loop(self):
+        while True:
+            time.sleep(max(5, int(self.cfg.get("refresh_minutes", 10))) * 60)
+            self.refresh_prices()
+
+    # ---------- горячие клавиши ----------
+    def _hook_keys(self):
+        from hotkeys import HotkeyPoller
+        from dashboard import combo_label
+        self._last_fire: dict[str, float] = {}
+
+        def fire(action):
+            now = time.time()
+            if now - self._last_fire.get(action, 0) > 0.3:
+                self._last_fire[action] = now
+                self.q.put((action,))
+
+        self.hotkeys = HotkeyPoller(lambda: self.cfg["hotkeys"], fire,
+                                    lambda b: self.q.put(("captured", b)))
+        self.root.after(25, self._poll_keys)
+        h = self.cfg["hotkeys"]
+        log.info("Готово. %s — цены, %s — область, %s — настройки, %s — выход",
+                 combo_label(h["scan"]), combo_label(h["select"]),
+                 combo_label(h["settings"]), combo_label(h["quit"]))
+
+    def _poll_keys(self):
+        try:
+            self.hotkeys.poll()
+        except Exception:
+            log.exception("Ошибка опроса клавиш")
+        self.root.after(25, self._poll_keys)
+
+    # ---------- цикл UI ----------
+    def _poll(self):
+        try:
+            while True:
+                ev = self.q.get_nowait()
+                kind = ev[0]
+                if kind == "scan":
+                    if self.overlay.visible and self.shown_hits:   # повторное нажатие — спрятать цены
+                        self._user_hide()
+                    else:
+                        self._manual_scan()
+                elif kind == "hide":
+                    self._user_hide()
+                elif kind == "debug":
+                    self._manual_scan("debug")
+                elif kind == "msg":
+                    try:
+                        self.overlay.message(self.cfg.get("region"), ev[1], ev[2], ev[3])
+                    except Exception:
+                        log.exception("Красивый оверлей упал — переключаюсь на простой")
+                        self._fallback_overlay()
+                        self.overlay.message(self.cfg.get("region"), ev[1], ev[2], ev[3])
+                elif kind == "results":
+                    self._show(ev[1], ev[2], ev[3])
+                elif kind == "auto_hide":
+                    self.overlay.hide()
+                    self.shown_hits = []
+                elif kind == "select":
+                    self._select()
+                elif kind == "refresh":
+                    threading.Thread(target=self.refresh_prices, args=(True,), daemon=True).start()
+                elif kind == "settings":
+                    self.dashboard.show()
+                elif kind == "status":
+                    self.dashboard.refresh_status()
+                elif kind == "call":          # функция из фонового потока, выполнить в окне
+                    ev[1]()
+                elif kind == "snapshot":
+                    self.dashboard.update_snapshot()
+                elif kind == "update":
+                    _, info, err, manual = ev
+                    if not err:
+                        self.update_info, self.update_checked = info, True
+                    if info or err or manual:
+                        self.dashboard.show_update(info, err)
+                    if info and not manual:   # единственное всплывающее уведомление — о новой версии
+                        from toast import Toast
+                        notes = (info.get("notes") or "").strip().splitlines()
+                        Toast(self.root, tr("Вышла версия {v}").format(v=info["version"]),
+                              notes[0][:90] if notes else tr("Открой панель, чтобы обновиться."),
+                              button=tr("Открыть"), on_click=lambda: self.dashboard.show("service"))
+                    self.dashboard.refresh_indicators()
+                elif kind == "restart_after_update":
+                    import updater
+                    log.info("Перезапуск после обновления")
+                    updater.restart()
+                    self.tray.stop()
+                    self.root.destroy()
+                    return
+                elif kind == "captured":
+                    if self.capture_target:
+                        target, self.capture_target = self.capture_target, None
+                        target.on_captured(ev[1])
+                elif kind == "quit":
+                    log.info("Выход")
+                    self.tray.stop()
+                    self.root.destroy()
+                    return
+        except queue.Empty:
+            pass
+        self.root.after(30, self._poll)
+
+    def restart(self):
+        """Перезапуск программы (например, после смены языка)."""
+        import subprocess
+        if FROZEN:
+            subprocess.Popen([sys.executable, "--after-update"])
+        else:
+            import updater
+            updater.restart()
+        self.tray.stop()
+        self.root.destroy()
+
+    def _fallback_overlay(self):
+        from overlay import Overlay
+        try:
+            self.overlay.hide()
+        except Exception:
+            pass
+        self.overlay = Overlay(self.root)
+        self.overlay.set_show_on_capture(self.cfg.get("show_on_capture", False))
+
+    def _user_hide(self):
+        self._last_jackpots = set()
+        self.overlay.hide()
+        self.shown_hits = []
+        self.watching = False
+        self.need_baseline = True  # в режиме always не показывать снова, пока окно не изменится
+
+    def _show(self, hits_results, summary, source):
+        jackpots = {(r["name"], r["x"] // 20, r["y"] // 20) for r in hits_results if r["tier"] == "jackpot"}
+        if jackpots and jackpots != self._last_jackpots:   # звук только на новый джекпот
+            self.play_jackpot()
+        self._last_jackpots = jackpots
+        auto = self.cfg.get("auto_mode") != "off"
+        secs = 0 if auto else self.cfg.get("overlay_seconds", 20)
+        show_sum = self.cfg.get("show_summary", True) and not self.cfg.get("compact_mode")
+        args = (self.cfg["region"], hits_results, summary if show_sum else None,
+                secs, self.cfg)
+        try:
+            self.overlay.show_results(*args)
+        except Exception:
+            log.exception("Красивый оверлей упал — переключаюсь на простой")
+            self._fallback_overlay()
+            self.overlay.show_results(*args)
+        self.shown_hits = hits_results
+        if source in ("manual", "debug") and self.cfg.get("auto_mode") == "after_hotkey":
+            self.watching = True
+
+    def on_auto_mode_changed(self):
+        if self.cfg.get("auto_mode") == "off":
+            self.watching = False
+
+    # ---------- окна ----------
+    def _select(self):
+        from overlay import RegionSelector
+        self._user_hide()
+
+        def done(region):
+            if region:
+                self.cfg["region"] = region
+                self.cfg["cell_px"] = None  # перекалибруем на следующем скане
+                self.save()
+                log.info("Область сохранена: %s", region)
+                self.overlay.message(region, tr("Область сохранена. Открой награду ритуала и нажми "
+                                     "клавишу цен"), "#35E07A", 4)
+
+        RegionSelector(self.root, done)
+
+    # ---------- снимок экрана ----------
+    def _grab(self):
+        import mss
+        import numpy as np
+        x, y, w, h = self.cfg["region"]
+        with mss.mss() as sct:
+            shot = np.array(sct.grab({"left": x, "top": y, "width": w, "height": h}))[:, :, :3]
+            screen_h = sct.monitors[1]["height"]
+        return np.ascontiguousarray(shot), screen_h
+
+    def _grab_clean(self):
+        """Кадр без оверлея. На старой Windows прячем оверлей на мгновение."""
+        if not self.overlay.capture_safe and self.overlay.visible:
+            self.q.put(("auto_hide",))
+            time.sleep(0.12)
+        return self._grab()
+
+    @staticmethod
+    def _small(frame):
+        import cv2
+        g = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        return cv2.resize(g, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA).astype("int16")
+
+    @staticmethod
+    def _diff(a, b):
+        if a is None or b is None or a.shape != b.shape:
+            return 999.0
+        return float(abs(a - b).mean())
+
+    # ---------- ручной скан ----------
+    def _manual_scan(self, source="manual"):
+        if not self.cfg.get("region") and not self.cfg.get("auto_find_window", True):
+            self.overlay.message(None, tr("Сначала выбери область окна награды"), "#FFC832", 5)
+            return
+        if not self.matcher:
+            self.overlay.message(self.cfg["region"], tr("Цены ещё загружаются…"), "#FFC832", 3)
+            return
+        self.overlay.hide()
+        threading.Thread(target=self._scan, args=(source,), daemon=True).start()
+
+    # ---------- автоскан ----------
+    def _watch_loop(self):
+        """Следит за областью.
+        1) Окно ритуала закрылось (сетки больше не видно) — сразу убираем цены, в любом режиме.
+        2) Картинка изменилась и замерла (реролл, покупка) — пересканируем (если автоскан включён)."""
+        prev, misses = None, 0
+        while True:
+            time.sleep(float(self.cfg.get("auto_interval", 0.25)))
+            mode = self.cfg.get("auto_mode", "after_hotkey")
+            rescan = mode == "always" or (mode == "after_hotkey" and self.watching)
+            if mode == "always" and not self.cfg.get("region") and self.matcher and not self.scan_lock.locked():
+                self._find_tick = getattr(self, "_find_tick", 0) + 1
+                if self._find_tick % 8 == 0:   # раз в ~2 секунды ищем окно ритуала
+                    try:
+                        if self._auto_find(quiet=True):
+                            self._scan("auto")
+                    except Exception:
+                        pass
+                continue
+            if (not (rescan or self.overlay.visible) or not self.matcher or not self.cfg.get("region")
+                    or not self.cfg.get("cell_px") or self.scan_lock.locked()):
+                prev, misses = None, 0
+                continue
+            try:
+                frame, _ = self._grab()
+            except Exception:
+                continue
+
+            if self.shown_hits:
+                g = self.matcher.grid(frame, self.cfg["cell_px"])
+                if not g or g["strength"] < 0.2:
+                    misses += 1
+                    if misses >= 2:  # ~0.5 с без сетки — окно закрыто
+                        misses = 0
+                        self.watching = False
+                        self.q.put(("auto_hide",))
+                        self.need_baseline = True
+                    continue
+                misses = 0
+
+            if not rescan:
+                continue
+            small = self._small(frame)
+            stable = self._diff(small, prev) < 2.0   # картинка замерла (анимация реролла закончилась)
+            prev = small
+            if not stable:
+                continue
+            if self.need_baseline:                    # запоминаем кадр, ничего не сканируя
+                self.last_frame, self.need_baseline = small, False
+                continue
+            if self._diff(small, self.last_frame) < 3.0:
+                continue                               # ничего не поменялось с прошлого скана
+            self._scan("auto")
+
+    # ---------- скан ----------
+    def _scan(self, source):
+        if not self.scan_lock.acquire(blocking=False):
+            return
+        try:
+            if source in ("manual", "debug"):
+                time.sleep(0.08)  # оверлей успевает исчезнуть
+            if not self.cfg.get("region"):
+                if not self._auto_find(quiet=True):
+                    if source != "auto":
+                        self.q.put(("msg", tr("Окно ритуала не найдено на экране. Открой награду или выбери "
+                                           "область вручную"), "#FFC832", 5))
+                    return
+            frame, screen_h = self._grab_clean()
+            t0 = time.time()
+
+            # Размер клеток и их положение — по линиям сетки окна ритуала
+            guess = self.cfg.get("cell_px") or screen_h * 0.0487
+            grid = self.matcher.grid(frame, guess)
+            if grid and grid["strength"] >= 0.2:
+                cell = grid["cell"]
+                if abs(cell - (self.cfg.get("cell_px") or 0)) > 0.5:
+                    self.cfg["cell_px"] = round(cell, 2)
+                    self.save()
+                    log.info("Размер клетки: %.1f px", cell)
+            else:
+                # сетки не видно: окно сдвинулось / сменилось разрешение — пробуем найти его заново
+                if source != "auto" and self._auto_find(quiet=True):
+                    frame, screen_h = self._grab()
+                    grid = self.matcher.grid(frame, self.cfg.get("cell_px") or screen_h * 0.0487)
+                if grid and grid["strength"] >= 0.2:
+                    cell = grid["cell"]
+                    self.cfg["cell_px"] = round(cell, 2)
+                    self.save()
+                else:
+                    grid, cell = None, self.cfg.get("cell_px")
+                if grid:
+                    pass
+                elif source == "auto" or not cell:
+                    # сетки не видно — окно ритуала закрыто или область выбрана неверно
+                    if source != "auto":
+                        self.q.put(("msg", tr("Не вижу сетку окна ритуала. Открой награду или выбери "
+                                           "область заново"), "#FFC832", 5))
+                        return
+                    hits = []
+                    cell = None
+            if cell:
+                hits = self.matcher.scan(frame, cell, self.cfg.get("match_threshold", 0.8), grid=grid)
+                if grid:  # предметы под курсором / рамкой выделения
+                    hits += self.matcher.find_occluded(frame, grid, hits)
+                    hits = self.matcher.refine_small(frame, hits, grid)  # похожие омены / свитки
+                if self.cfg.get("read_stacks", True):
+                    self._read_stacks(frame, hits, cell)
+            if source == "debug":
+                self._dump_debug(frame, grid, cell, hits)
+            self.last_frame = self._small(frame)
+            results, total, best = self._price(hits)
+            log.info("[%s] найдено %d предметов за %.2f c", source, len(results), time.time() - t0)
+
+            if not results:
+                self.empty_streak += 1
+                if source in ("manual", "debug"):
+                    self.q.put(("msg", tr("Предметы с ценой не найдены (обычные вещи без цены не "
+                                       "подписываются)"), "#FFC832", 4))
+                elif self.empty_streak >= 2 and (self.shown_hits or self.watching):
+                    # окно ритуала закрыто — убираем цены и перестаём следить
+                    self.watching = False
+                    self.q.put(("auto_hide",))
+                return
+            self.empty_streak = 0
+
+            if (source == "auto" and self.overlay.visible and self._is_subset(results, self.shown_hits)
+                    and not self._items_removed(frame, results)):
+                # Часть предметов закрыта подсказкой при наведении — оставляем старые цены
+                return
+
+            for r in sorted(results, key=lambda r: -r["value"]):
+                log.info("  %-40s %10s  (%.2f)", r["name"], r["text"], r["score"])
+            summary = tr("{league}  •  итого ≈ {total}").format(league=self.db.league, total=self.db.fmt(total))
+            if best:
+                summary += tr("   •   лучший: {name} — {price}").format(name=best["name"], price=best["text"])
+            if source == "auto":
+                summary += tr("   •   авто")
+            self.q.put(("results", results, summary, source))
+            self.last_snapshot = {"frame": frame, "results": results, "total": total, "best": best,
+                                  "t": time.time()}
+            self.q.put(("snapshot",))
+            if not self.overlay.capture_safe:
+                self.need_baseline = True  # оверлей виден на скринах — новый эталон после показа
+        except Exception as e:
+            log.exception("Ошибка сканирования")
+            if source != "auto":
+                self.q.put(("msg", tr("Ошибка: {e}").format(e=e), "#FF5050", 6))
+        finally:
+            self.scan_lock.release()
+
+    def _read_stacks(self, frame, hits, cell):
+        """Число в стопке у валюты, оменов и т.п. (у уников стопок не бывает)."""
+        import hashlib
+        import stack
+        cache = self.__dict__.setdefault("_stack_cache", {})
+        for h in hits:
+            if h["entry"].get("kind") != "exchange" or h["w"] > cell * 1.4 or h["h"] > cell * 1.4:
+                continue
+            c = frame[max(0, h["y"]):h["y"] + h["h"], max(0, h["x"]):h["x"] + h["w"]]
+            corner = c[: max(4, int(c.shape[0] * 0.36)), : max(4, int(c.shape[1] * 0.62))]
+            key = hashlib.md5(corner.tobytes()).hexdigest()
+            if key not in cache:
+                cache[key] = stack.read_count(c)
+                if len(cache) > 500:
+                    cache.clear()
+            if cache[key]:
+                h["count"] = cache[key]
+
+    def _dump_debug(self, frame, grid, cell, hits):
+        """Alt+D: сохраняет скриншот области, разметку и список совпадений в папку debug/."""
+        import cv2
+        d = APP_DIR / "debug"
+        d.mkdir(exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        cv2.imwrite(str(d / f"{stamp}_raw.png"), frame)
+        ann = frame.copy()
+        lines = [f"region={self.cfg['region']} cell={cell} grid={grid}"]
+        near = self.matcher.scan(frame, cell, 0.6, grid=grid) if cell else []
+        for h in near:
+            ok = h["score"] >= self.cfg.get("match_threshold", 0.8)
+            col = (80, 220, 50) if ok else (60, 60, 230)
+            cv2.rectangle(ann, (h["x"], h["y"]), (h["x"] + h["w"], h["y"] + h["h"]), col, 2)
+            cv2.putText(ann, f"{h['score']:.2f}", (h["x"] + 2, h["y"] + 14),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1, cv2.LINE_AA)
+            lines.append(f"{'OK ' if ok else '-- '}{h['score']:.3f} {h['entry']['name']} "
+                         f"[{h['entry']['category']}] at {h['x']},{h['y']} {h['w']}x{h['h']}")
+        cv2.imwrite(str(d / f"{stamp}_marked.png"), ann)
+        for n, h in enumerate(x for x in hits if x["entry"].get("kind") == "exchange"):  # углы с числом стопки
+            c = frame[max(0, h["y"]):h["y"] + h["h"], max(0, h["x"]):h["x"] + h["w"]]
+            cv2.imwrite(str(d / f"{stamp}_stack{n}_{h.get('count') or 1}.png"),
+                        c[: max(4, int(c.shape[0] * 0.36)), : max(4, int(c.shape[1] * 0.62))])
+        (d / f"{stamp}_hits.txt").write_text("\n".join(lines), "utf-8")
+        log.info("Отладка сохранена: debug/%s_*", stamp)
+
+    def _items_removed(self, frame, new):
+        """Пропавший предмет купили (его клетки стали пустыми), а не закрыли подсказкой."""
+        for o in self.shown_hits:
+            if any(n["name"] == o["name"] and abs(n["x"] - o["x"]) < o["w"] / 2
+                   and abs(n["y"] - o["y"]) < o["h"] / 2 for n in new):
+                continue
+            area = frame[o["y"] + 6:o["y"] + o["h"] - 6, o["x"] + 6:o["x"] + o["w"] - 6]
+            if area.size and float(area.mean()) < 8:
+                return True
+        return False
+
+    @staticmethod
+    def _is_subset(new, old):
+        if not old:
+            return False
+        for n in new:
+            if not any(o["name"] == n["name"] and abs(o["x"] - n["x"]) < n["w"] / 2
+                       and abs(o["y"] - n["y"]) < n["h"] / 2 for o in old):
+                return False
+        return True
+
+    def _price(self, hits):
+        t = {**DEFAULT_CONFIG["tiers"], **self.cfg.get("tiers", {})}
+        results, total, best = [], 0.0, None
+        for hit in hits:
+            e = hit["entry"]
+            if hit.get("alt"):  # два похожих предмета — диапазон по обоим, цвет по дешёвому
+                a = hit["alt"]
+                e = {**e, "name": f"{e['name']} / {a['name']}", "ambiguous": True,
+                     "value": min(e["value"], a["value"]), "min": min(e["min"], a["min"]),
+                     "max": max(e["max"], a["max"]), "trend": None}
+            n = hit.get("count") or 1
+            v = e["value"] * n                       # цена всей стопки
+            c = self.db.to_chaos(v)
+            if v >= t["jackpot_div"]:
+                tier = "jackpot"
+            elif c >= t["good_chaos"]:
+                tier = "good"
+            elif c >= t["mid_chaos"]:
+                tier = "mid"
+            else:
+                tier = "trash"
+            text = self.db.fmt(v)
+            compact = self.cfg.get("compact_mode")
+            if not compact and (e.get("ambiguous") or (e["max"] > e["min"] * 2 and e["max"] - e["min"] > 0.05)):
+                text = f"{self.db.fmt(e['min'] * n)}–{self.db.fmt(e['max'] * n)}"
+            if n > 1:
+                text = f"×{n} {text}"
+            if e.get("ambiguous") and not compact:
+                text += " ?"  # одинаковая картинка у нескольких предметов — наведи и проверь
+            if tier == "jackpot" and not compact:
+                text = "★ " + text
+            if tier == "trash" and self.cfg.get("hide_trash"):
+                total += v
+                continue
+            trend = e.get("trend")
+            r = {**{k: hit[k] for k in ("x", "y", "w", "h", "score")},
+                 "name": e["name"], "value": v, "tier": tier, "text": text,
+                 "trend": trend if trend is not None and abs(trend) >= 15 else None,
+                 "lowconf": e.get("kind") == "unique" and e.get("listings") is not None and e["listings"] < 5}
+            results.append(r)
+            total += v
+            if not best or v > best["value"]:
+                best = r
+        return results, total, best
+
+    def run(self):
+        self.root.mainloop()
+
+
+def _port_busy() -> bool:
+    import socket
+    try:
+        socket.create_connection(("127.0.0.1", IPC_PORT), timeout=0.3).close()
+        return True
+    except OSError:
+        return False
+
+
+if __name__ == "__main__":
+    if "--selftest" in sys.argv:  # самопроверка без окна (используется версией-.exe)
+        import selftest
+        selftest.main()
+        os._exit(0)
+    if "--after-update" in sys.argv:  # ждём, пока старая версия закроется
+        for _ in range(40):
+            if not _port_busy():
+                break
+            time.sleep(0.25)
+    if already_running():
+        import i18n
+        i18n.set_language(load_config().get("language", "auto"))
+        if sys.platform == "win32":
+            ctypes.windll.user32.MessageBoxW(None, tr("Прайс-чекер уже запущен — смотри иконку возле часов."),
+                                             "PoE 2 Ritual Pricer", 0x40)
+        sys.exit(0)
+    App().run()
+    import os
+    os._exit(0)  # не ждём фоновые загрузки — программа закрывается сразу

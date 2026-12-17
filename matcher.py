@@ -1,0 +1,542 @@
+"""Поиск иконок предметов в окне награды ритуала (OpenCV template matching)."""
+import logging
+import os
+import statistics
+from concurrent.futures import ThreadPoolExecutor
+
+import cv2
+import numpy as np
+
+log = logging.getLogger("matcher")
+
+GRID_COLS = 12  # ширина сетки окна награды ритуала в клетках
+
+
+def load_rgba(path: str):
+    try:
+        data = np.fromfile(path, dtype=np.uint8)
+        img = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
+    except Exception:
+        return None
+    if img is None:
+        return None
+    if img.ndim == 2:
+        img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGRA)
+    elif img.shape[2] == 3:
+        img = cv2.cvtColor(img, cv2.COLOR_BGR2BGRA)
+    return img
+
+
+def declared_size(url: str):
+    """В адресе иконки уника зашит его размер в клетках: .../gen/image/<base64 {"w":2,"h":4}>/...
+    Возвращает (w, h) или None."""
+    import base64
+    import json
+    try:
+        seg = url.split("/gen/image/")[1].split("/")[0]
+        info = json.loads(base64.urlsafe_b64decode(seg + "=" * (-len(seg) % 4)))[2]
+        return int(info["w"]), int(info["h"])
+    except Exception:
+        return None
+
+
+def art_key(url: str) -> str:
+    """Ключ картинки: у уников — путь арта внутри адреса, у остального — имя файла."""
+    import base64
+    import json
+    try:
+        seg = url.split("/gen/image/")[1].split("/")[0]
+        return json.loads(base64.urlsafe_b64decode(seg + "=" * (-len(seg) % 4)))[2]["f"]
+    except Exception:
+        return url.split("?")[0].rsplit("/", 1)[-1]
+
+
+def merge_same_art(entries: list[dict]) -> list[dict]:
+    """Предметы с одинаковой картинкой (Exalted / Greater / Perfect Exalted, камни разных уровней)
+    на экране не различить — объединяем в одну запись с диапазоном цен."""
+    groups: dict[str, list[dict]] = {}
+    for e in entries:
+        if e.get("icon"):
+            groups.setdefault(art_key(e["icon"]), []).append(e)
+    out = []
+    for key, g in groups.items():
+        if len(g) == 1:
+            out.append({**g[0], "_art": key})
+            continue
+        g = sorted(g, key=lambda e: e["value"])
+        names = list(dict.fromkeys(e["name"] for e in g))
+        base = min(names, key=len)
+        out.append({**g[0],
+                    "name": base if len(names) == 1 else f"{base} (+{len(names) - 1} вар.)",
+                    "value": g[0]["value"],               # цвет рамки — по самому дешёвому варианту
+                    "min": min(e["min"] for e in g), "max": max(e["max"] for e in g),
+                    "ambiguous": len(names) > 1, "variants": names,
+                    "trend": None, "listings": None, "_art": key})
+    return out
+
+
+def pad_to(rgba, w, h):
+    """Кладёт картинку по центру прозрачного холста w x h (как игра рисует узкие посохи в 2 клетки)."""
+    ih, iw = rgba.shape[:2]
+    if iw >= w and ih >= h:
+        return rgba
+    out = np.zeros((max(h, ih), max(w, iw), 4), np.uint8)
+    y, x = (out.shape[0] - ih) // 2, (out.shape[1] - iw) // 2
+    out[y:y + ih, x:x + iw] = rgba
+    return out
+
+
+def composite(rgba, size, bg):
+    """Масштабирует иконку и кладёт её на фон окна (вместо прозрачности)."""
+    w, h = max(4, int(round(size[0]))), max(4, int(round(size[1])))
+    interp = cv2.INTER_AREA if w < rgba.shape[1] else cv2.INTER_CUBIC
+    r = cv2.resize(rgba, (w, h), interpolation=interp)
+    a = r[:, :, 3:4].astype(np.float32) / 255.0
+    out = r[:, :, :3].astype(np.float32) * a + np.array(bg, np.float32) * (1 - a)
+    return out.astype(np.uint8)
+
+
+class Template:
+    __slots__ = ("entry", "rgba", "cw", "ch")
+
+    def __init__(self, entry, rgba):
+        self.entry, self.rgba = entry, rgba
+        self.cw = self.ch = 1
+
+
+class Matcher:
+    def __init__(self, entries: list[dict]):
+        self.templates: list[Template] = []
+        seen = set()
+        for e in merge_same_art(entries):
+            p = e.get("icon_path")
+            if not p or p in seen or not os.path.exists(p):
+                continue
+            img = load_rgba(p)
+            if img is None:
+                continue
+            seen.add(p)
+            self.templates.append(Template(e, img))
+
+        # Иконки на poe.ninja бывают двух масштабов: валюта и омены — 108 px на клетку,
+        # уники — 47 px на клетку (как в самой игре). Определяем по размеру картинки.
+        def base_of(w, h):
+            near = lambda v, b: min(v % b, b - v % b) <= 3
+            return 108 if near(w, 108) and near(h, 108) else 47
+        for t in self.templates:
+            h, w = t.rgba.shape[:2]
+            b = base_of(w, h)
+            t.cw = max(1, round(w / b))
+            t.ch = max(1, round(h / b))
+            dims = declared_size(t.entry.get("icon") or "")
+            if dims and dims != (t.cw, t.ch) and dims[0] >= t.cw and dims[1] >= t.ch:
+                # картинка уже, чем предмет в игре — дополняем прозрачными полями по центру
+                t.rgba = pad_to(t.rgba, int(round(dims[0] * b)), int(round(dims[1] * b)))
+                t.cw, t.ch = dims
+        self.art_cell = 47
+        self.pool = ThreadPoolExecutor(max(2, (os.cpu_count() or 4)))
+        self._cache_key = None
+        self._cache = None
+        log.info("Шаблонов: %d (клетка арта %.0f px)", len(self.templates), self.art_cell)
+
+    def update_prices(self, entries) -> int:
+        """Обновляет цены в уже загруженных шаблонах (без перечитывания картинок).
+        Возвращает, сколько появилось новых предметов, которых нет среди шаблонов."""
+        fresh = {e["_art"]: e for e in merge_same_art(entries)}
+        known = set()
+        for t in self.templates:
+            key = t.entry.get("_art")
+            known.add(key)
+            n = fresh.get(key)
+            if n:
+                t.entry.update({k: v for k, v in n.items() if k != "icon_path"})
+        return sum(1 for k, e in fresh.items() if k not in known and e.get("icon_path")
+                   and os.path.exists(e["icon_path"]))
+
+    # ---------- вспомогательное ----------
+    @staticmethod
+    def background(screen):
+        """Цвет фона ячеек — тёмные пиксели окна."""
+        px = screen.reshape(-1, 3)
+        bg = np.percentile(px, 25, axis=0)
+        return tuple(int(v // 8 * 8) for v in bg)  # квантуем, чтобы кэш работал
+
+    def _masks(self, cell_px):
+        out = []
+        for t in self.templates:
+            w, h = max(4, int(round(t.cw * cell_px))), max(4, int(round(t.ch * cell_px)))
+            a = cv2.resize(t.rgba[:, :, 3], (w, h), interpolation=cv2.INTER_AREA)
+            out.append(((a > 128).astype(np.uint8) * 255))
+        return out
+
+    def _prepare(self, idxs, cell_px, bg):
+        return [composite(self.templates[i].rgba,
+                          (self.templates[i].cw * cell_px, self.templates[i].ch * cell_px), bg)
+                for i in idxs]
+
+    @staticmethod
+    def _peaks(screen, tpl, thr, limit=20):
+        H, W = screen.shape[:2]
+        h, w = tpl.shape[:2]
+        if h > H or w > W:
+            return []
+        res = cv2.matchTemplate(screen, tpl, cv2.TM_CCOEFF_NORMED)
+        res = np.nan_to_num(res, nan=0.0, posinf=0.0, neginf=0.0)
+        k = max(3, (min(h, w) // 2) | 1)
+        dil = cv2.dilate(res, np.ones((k, k), np.uint8))
+        ys, xs = np.where((res >= thr) & (res >= dil))
+        pts = sorted(((float(res[y, x]), int(x), int(y)) for y, x in zip(ys, xs)), reverse=True)
+        return pts[:limit]
+
+    # ---------- сетка окна ----------
+    @staticmethod
+    def grid(screen, guess: float):
+        """Находит сетку ячеек по линиям: {"cell", "ox", "oy", "strength"} или None.
+        strength ~0.4–0.6 когда окно ритуала открыто, около нуля — когда нет."""
+        gray = cv2.cvtColor(screen, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        out = []
+        for axis in (0, 1):
+            g = cv2.Sobel(gray, cv2.CV_32F, 1 - axis, axis, ksize=3)
+            prof = np.abs(g).mean(axis=axis)
+            prof = prof - np.convolve(prof, np.ones(31) / 31, "same")
+            n = len(prof)
+            lo, hi = int(guess * 0.6), min(int(guess * 1.5), n // 3)
+            if hi <= lo:
+                return None
+            f = np.fft.rfft(prof, 2 * n)
+            ac = np.fft.irfft(f * np.conj(f))[:n]
+            if ac[0] <= 0:
+                return None
+            lag = lo + int(np.argmax(ac[lo:hi + 1]))
+            fine = []
+            for m in range(1, max(1, (n // 2) // lag) + 1):
+                c = m * lag
+                a, b = max(1, c - 3), min(n - 2, c + 3)
+                if a >= b:
+                    break
+                q = a + int(np.argmax(ac[a:b + 1]))
+                y0, y1, y2 = ac[q - 1], ac[q], ac[q + 1]
+                den = y0 - 2 * y1 + y2
+                fine.append((q + (0.5 * (y0 - y2) / den if den else 0)) / m)
+            period = float(np.median(fine))
+            # смещение сетки: где сумма профиля по линиям максимальна
+            best = (-1e9, 0.0)
+            for o in np.arange(0, period, 0.5):
+                idx = np.round(np.arange(o, n - 1, period)).astype(int)
+                v = float(prof[idx].sum())
+                if v > best[0]:
+                    best = (v, float(o))
+            out.append((period, float(ac[lag] / ac[0]), best[1]))
+        (px, sx, ox), (py, sy, oy) = out
+        if abs(px - py) / px > 0.04:
+            return None
+        return {"cell": (px + py) / 2, "ox": ox, "oy": oy, "strength": min(sx, sy)}
+
+    # ---------- калибровка размера клетки ----------
+    def calibrate(self, screen, guess: float):
+        """Подбирает размер клетки в пикселях экрана. Возвращает (cell_px, score)."""
+        bg = self.background(screen)
+        one = [i for i, t in enumerate(self.templates) if t.cw == 1 and t.ch == 1]
+        if not one:
+            return None, 0.0
+        f = 0.5
+        small = cv2.resize(screen, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
+        lo, hi = int(guess * 0.65), int(guess * 1.45)
+
+        def best_for(cell):
+            tpls = self._prepare(one, cell * f, bg)
+            best = (0.0, -1)
+            for i, tpl in zip(one, tpls):
+                pk = self._peaks(small, tpl, 0.3, limit=1)
+                if pk and pk[0][0] > best[0]:
+                    best = (pk[0][0], i)
+            return cell, best
+
+        coarse = list(self.pool.map(best_for, range(lo, hi + 1, 2)))
+        cell, (score, ti) = max(coarse, key=lambda c: c[1][0])
+        if ti < 0:
+            return None, 0.0
+        # Уточнение на полном разрешении по лучшему шаблону
+        refined = []
+        for c in np.arange(cell - 2, cell + 2.01, 0.5):
+            tpl = self._prepare([ti], c, bg)[0]
+            pk = self._peaks(screen, tpl, 0.3, limit=1)
+            refined.append((pk[0][0] if pk else 0.0, float(c)))
+        score, cell = max(refined)
+        log.info("Калибровка: клетка %.1f px (уверенность %.2f, по «%s»)",
+                 cell, score, self.templates[ti].entry["name"])
+        return cell, score
+
+    # ---------- основной поиск ----------
+    def scan(self, screen, cell_px: float, thr: float = 0.8, grid=None):
+        bg = self.background(screen)
+        f = 0.5 if cell_px >= 36 else 1.0
+        key = (round(cell_px, 1), bg)
+        if self._cache_key != key:
+            allidx = range(len(self.templates))
+            self._cache = (self._prepare(allidx, cell_px * f, bg), self._prepare(allidx, cell_px, bg),
+                           self._masks(cell_px))
+            self._cache_key = key
+        small_t, full_t, masks = self._cache
+        small = screen if f == 1.0 else cv2.resize(screen, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
+        coarse_thr = thr - 0.15
+
+        def coarse(i):
+            return [(s, x, y, i) for s, x, y in self._peaks(small, small_t[i], coarse_thr)]
+
+        cands = [c for lst in self.pool.map(coarse, range(len(self.templates))) for c in lst]
+
+        def refine(c):
+            _, x, y, i = c
+            tpl = full_t[i]
+            h, w = tpl.shape[:2]
+            m = int(4 / f) + 2
+            x0, y0 = max(0, int(x / f) - m), max(0, int(y / f) - m)
+            crop = screen[y0:y0 + h + 2 * m, x0:x0 + w + 2 * m]
+            if crop.shape[0] < h or crop.shape[1] < w:
+                return None
+            # Проверка по маске: сравниваем только сам предмет, фон под ним (синий, чёрный) не важен
+            try:
+                res = cv2.matchTemplate(crop, tpl, cv2.TM_CCOEFF_NORMED, mask=masks[i])
+            except cv2.error:
+                res = cv2.matchTemplate(crop, tpl, cv2.TM_CCOEFF_NORMED)
+            res = np.nan_to_num(res, nan=0.0, posinf=0.0, neginf=0.0)
+            _, s, _, (dx, dy) = cv2.minMaxLoc(res)
+            if s < thr:
+                return None
+            x, y = x0 + dx, y0 + dy
+            if grid:  # предметы всегда стоят ровно по клеткам
+                c = grid["cell"]
+                off = lambda v, o: abs(((v - o + c / 2) % c) - c / 2)
+                if off(x, grid["ox"]) > c * 0.22 or off(y, grid["oy"]) > c * 0.22:
+                    return None
+            return {"score": float(s), "x": x, "y": y, "w": w, "h": h,
+                    "entry": self.templates[i].entry}
+
+        hits = [r for r in self.pool.map(refine, cands) if r]
+        return self._nms(hits)
+
+    # ---------- предметы, частично закрытые курсором / рамкой выделения ----------
+    @staticmethod
+    def _tile_score(patch, tpl, mask, tile=None):
+        """Сравнение по кусочкам ~полклетки: закрытые кусочки (курсор, значок) не портят результат.
+        Режем только саму картинку (без прозрачных полей), чтобы узкие посохи и луки тоже работали."""
+        ys, xs = np.where(mask > 0)
+        if len(ys) == 0:
+            return 0.0
+        y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+        tile = tile or max(12, int(min(mask.shape) / 4))
+        ny, nx = max(1, round((y1 - y0) / tile)), max(1, round((x1 - x0) / tile))
+        sc = []
+        for a in range(ny):
+            for b in range(nx):
+                ty0, ty1 = y0 + a * (y1 - y0) // ny, y0 + (a + 1) * (y1 - y0) // ny
+                tx0, tx1 = x0 + b * (x1 - x0) // nx, x0 + (b + 1) * (x1 - x0) // nx
+                mk = mask[ty0:ty1, tx0:tx1] > 0
+                if mk.sum() < 0.25 * mk.size or mk.sum() < 40:
+                    continue
+                pp = patch[ty0:ty1, tx0:tx1][mk].astype(np.float32)
+                tt = tpl[ty0:ty1, tx0:tx1][mk].astype(np.float32)
+                pp -= pp.mean()
+                tt -= tt.mean()
+                den = float(np.sqrt((pp * pp).sum() * (tt * tt).sum()))
+                sc.append(float((pp * tt).sum()) / den if den > 0 else 0.0)
+        if len(sc) < 3:
+            return 0.0
+        sc.sort(reverse=True)
+        return float(np.mean(sc[:max(3, int(len(sc) * 0.6))]))
+
+    def _occ_prepare(self, c, bg):
+        key = (round(c, 1), bg, "occ")
+        if getattr(self, "_occ_key", None) == key:
+            return
+        f = 0.25
+        vecs = {}
+        for idx, t in enumerate(self.templates):
+            small = composite(t.rgba, (t.cw * c * f, t.ch * c * f), bg).astype(np.float32).ravel()
+            small -= small.mean()
+            n = np.linalg.norm(small)
+            vecs.setdefault((t.cw, t.ch), []).append((idx, small / n if n else small))
+        self._occ = {k: (np.array([i for i, _ in v]), np.stack([vv for _, vv in v])) for k, v in vecs.items()}
+        self._occ_full = (self._prepare(range(len(self.templates)), c, bg), self._masks(c))
+        self._occ_key = key
+
+    def _score_at(self, screen, idx, x, y, scales=(1.0, 0.96, 0.92)):
+        """Лучшее совпадение шаблона idx в клетке (x, y) с учётом небольшого разброса масштаба."""
+        full, masks = self._occ_full
+        tpl0, mask0 = full[idx], masks[idx]
+        h, w = tpl0.shape[:2]
+        win = screen[max(0, y - 3):y + h + 3, max(0, x - 3):x + w + 3]
+        if win.shape[0] < h or win.shape[1] < w:
+            return 0.0
+        best = 0.0
+        for k in scales:
+            if k == 1.0:
+                tpl, mask = tpl0, mask0
+            else:
+                ws, hs = max(4, int(round(w * k))), max(4, int(round(h * k)))
+                tpl = cv2.resize(tpl0, (ws, hs), interpolation=cv2.INTER_AREA)
+                mask = cv2.resize(mask0, (ws, hs), interpolation=cv2.INTER_NEAREST)
+            try:
+                r = cv2.matchTemplate(win, tpl, cv2.TM_CCOEFF_NORMED, mask=mask)
+            except cv2.error:
+                r = cv2.matchTemplate(win, tpl, cv2.TM_CCOEFF_NORMED)
+            best = max(best, float(np.nan_to_num(r, nan=0.0, posinf=0.0, neginf=0.0).max()))
+        return best
+
+    def refine_small(self, screen, hits, grid, margin=0.025):
+        """Перепроверка маленьких предметов (омены, валюта, свитки саг): они бывают очень похожи.
+        Сравниваем с самыми похожими кандидатами; если два почти равны — честно помечаем оба."""
+        if not grid:
+            return hits
+        c = grid["cell"]
+        self._occ_prepare(c, self.background(screen))
+        if (1, 1) not in self._occ:
+            return hits
+        ids, mat = self._occ[(1, 1)]
+        small_screen = cv2.resize(screen, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA).astype(np.float32)
+        tw = th = max(4, int(round(c * 0.25)))
+        for h in hits:
+            if abs(h["w"] - c) > c * 0.3 or abs(h["h"] - c) > c * 0.3:
+                continue
+            # точка клетки по сетке — все кандидаты сравниваются в одном и том же месте
+            x = int(round(grid["ox"] + round((h["x"] - grid["ox"]) / c) * c))
+            y = int(round(grid["oy"] + round((h["y"] - grid["oy"]) / c) * c))
+            sx, sy = int(round(x * 0.25)), int(round(y * 0.25))
+            patch = small_screen[max(0, sy):sy + th, max(0, sx):sx + tw]
+            if patch.shape[:2] != (th, tw):
+                continue
+            v = patch.ravel() - patch.mean()
+            nv = np.linalg.norm(v)
+            if not nv:
+                continue
+            sc = mat @ (v / nv)
+            cand = {int(ids[k]) for k in np.argsort(sc)[-8:]}
+            own = {i for i, t in enumerate(self.templates) if t.entry is h["entry"]}
+            cand |= own
+            scored = sorted(((self._score_at(screen, i, x, y), i) for i in cand), reverse=True)
+            (s1, i1), (s2, i2) = scored[0], (scored[1] if len(scored) > 1 else (0.0, None))
+            own_score = max((sc for sc, i in scored if i in own), default=0.0)
+            if i1 not in own and s1 > own_score + 0.01:   # другой кандидат явно похожее
+                h["entry"], h["score"] = self.templates[i1].entry, s1
+            if i2 is not None and s1 - s2 < margin and self.templates[i2].entry is not h["entry"]:
+                h["alt"] = self.templates[i2].entry   # почти одинаково похожи — покажем оба
+        return hits
+
+    def find_occluded(self, screen, grid, hits, thr_tiles=0.74, thr_plain=0.35):
+        """Ищет предметы в занятых клетках, которые обычный поиск пропустил."""
+        c, ox, oy = grid["cell"], grid["ox"], grid["oy"]
+        H, W = screen.shape[:2]
+        cols = [i for i in range(-3, int(W / c) + 3) if ox + i * c >= -2 and ox + (i + 1) * c <= W + 2]
+        rows = [j for j in range(-3, int(H / c) + 3) if oy + j * c >= -2 and oy + (j + 1) * c <= H + 2]
+        pos = lambda i, j: (int(round(ox + i * c)), int(round(oy + j * c)))
+
+        means = {}
+        for i in cols:
+            for j in rows:
+                x, y = pos(i, j)
+                cell = screen[max(0, y + 5):max(0, y + int(c) - 5), max(0, x + 5):max(0, x + int(c) - 5)]
+                # самый яркий канал: у синего фона предмета синий ~25, у пустой клетки всё ~5
+                means[(i, j)] = float(cell.reshape(-1, 3).mean(0).max()) if cell.size else 0.0
+        empty = {k for k, v in means.items() if v < 8}
+        claimed = set()
+        for h in hits:
+            i0, j0 = round((h["x"] - ox) / c), round((h["y"] - oy) / c)
+            claimed |= {(i0 + a, j0 + b) for a in range(round(h["w"] / c)) for b in range(round(h["h"] / c))}
+        # Границы сетки окна: строки, где есть хотя бы 3 пустые клетки, плюс найденные предметы
+        good_rows = {j for j in rows if sum((i, j) in empty for i in cols) >= 3} | {j for _, j in claimed}
+        if not good_rows:
+            return []
+        empty_cols = {i for i, j in empty if j in good_rows}
+        if not empty_cols and not claimed:
+            return []
+        # Окно Favours — 12 клеток в ширину, предметы лежат слева, пустые клетки справа
+        c1 = max(empty_cols | {i for i, _ in claimed})
+        c0 = min([c1 - GRID_COLS + 1] + [i for i, _ in claimed])
+        r0, r1 = min(good_rows), max(good_rows)
+        free = {(i, j) for (i, j), v in means.items()
+                if v >= 12 and r0 <= j <= r1 and c0 <= i <= c1 and (i, j) not in claimed}
+        if not free:
+            return []
+
+        self._occ_prepare(c, self.background(screen))
+        small_screen = cv2.resize(screen, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA).astype(np.float32)
+        full, masks = self._occ_full
+
+        cands = []
+        for (cw, ch), (ids, mat) in self._occ.items():
+            for (i, j) in free:
+                if not all((i + a, j + b) in free for a in range(cw) for b in range(ch)):
+                    continue
+                x, y = pos(i, j)
+                tw, th = max(4, int(round(cw * c * 0.25))), max(4, int(round(ch * c * 0.25)))
+                sx, sy = int(round(x * 0.25)), int(round(y * 0.25))
+                patch = small_screen[max(0, sy):sy + th, max(0, sx):sx + tw]
+                if patch.shape[:2] != (th, tw):
+                    continue
+                v = patch.ravel() - patch.mean()
+                nv = np.linalg.norm(v)
+                if not nv:
+                    continue
+                sc = mat @ (v / nv)
+                top = 12 if cw * ch <= 1 else 5  # омены похожи друг на друга — берём больше вариантов
+                for k in np.argsort(sc)[-top:]:
+                    cands.append((int(ids[k]), i, j))
+
+        found = []
+        for idx, i, j in cands:
+            tpl0, mask0 = full[idx], masks[idx]
+            h, w = tpl0.shape[:2]
+            x, y = pos(i, j)
+            win = screen[max(0, y - 3):y + h + 3, max(0, x - 3):x + w + 3]
+            if win.shape[0] < h or win.shape[1] < w:
+                continue
+            # маленькие предметы (омены, валюта) пробуем и чуть мельче: при другом разрешении или
+            # масштабе интерфейса картинка в клетке бывает на несколько процентов меньше
+            t = self.templates[idx]
+            best = None
+            for k in ((1.0, 0.96, 0.92) if t.cw * t.ch == 1 else (1.0,)):
+                if k == 1.0:
+                    tpl, mask = tpl0, mask0
+                else:
+                    ws, hs = max(4, int(round(w * k))), max(4, int(round(h * k)))
+                    tpl = cv2.resize(tpl0, (ws, hs), interpolation=cv2.INTER_AREA)
+                    mask = cv2.resize(mask0, (ws, hs), interpolation=cv2.INTER_NEAREST)
+                try:
+                    r = cv2.matchTemplate(win, tpl, cv2.TM_CCOEFF_NORMED, mask=mask)
+                except cv2.error:
+                    r = cv2.matchTemplate(win, tpl, cv2.TM_CCOEFF_NORMED)
+                r = np.nan_to_num(r, nan=0.0, posinf=0.0, neginf=0.0)
+                _, plain, _, (dx, dy) = cv2.minMaxLoc(r)
+                if best is None or plain > best[0]:
+                    best = (plain, dx, dy, tpl, mask)
+            plain, dx, dy, tpl, mask = best
+            if plain < thr_plain:
+                continue
+            th, tw = tpl.shape[:2]
+            tiles = self._tile_score(win[dy:dy + th, dx:dx + tw], tpl, mask)
+            # тонкие картинки (посохи, луки) режутся на слишком мало кусочков — тогда
+            # засчитываем полное сравнение по маске, но со строгим порогом
+            score = max(tiles, plain if plain >= 0.8 else 0.0)
+            if score >= thr_tiles:
+                found.append({"score": score, "x": max(0, x - 3) + dx - (w - tw) // 2,
+                              "y": max(0, y - 3) + dy - (h - th) // 2,
+                              "w": w, "h": h, "entry": t.entry, "occluded": True})
+        return self._nms(found)
+
+    @staticmethod
+    def _nms(hits):
+        hits.sort(key=lambda r: r["score"], reverse=True)
+        kept = []
+        for r in hits:
+            ok = True
+            for k in kept:
+                ix = max(0, min(r["x"] + r["w"], k["x"] + k["w"]) - max(r["x"], k["x"]))
+                iy = max(0, min(r["y"] + r["h"], k["y"] + k["h"]) - max(r["y"], k["y"]))
+                inter = ix * iy
+                if inter / min(r["w"] * r["h"], k["w"] * k["h"]) > 0.4:
+                    ok = False
+                    break
+            if ok:
+                kept.append(r)
+        return kept

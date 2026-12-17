@@ -1,0 +1,14 @@
+requests>=2.31
+numpy>=1.26
+opencv-python>=4.8
+mss>=9.0
+pystray>=0.19
+Pillow>=10.0
+cryptography>=42
+# встроенное распознавание текста Windows — для числа в стопке
+winrt-runtime>=2.0; sys_platform == "win32"
+winrt-Windows.Foundation>=2.0; sys_platform == "win32"
+winrt-Windows.Globalization>=2.0; sys_platform == "win32"
+winrt-Windows.Graphics.Imaging>=2.0; sys_platform == "win32"
+winrt-Windows.Media.Ocr>=2.0; sys_platform == "win32"
+winrt-Windows.Storage.Streams>=2.0; sys_platform == "win32"

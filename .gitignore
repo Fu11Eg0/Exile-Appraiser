@@ -1,0 +1,20 @@
+# Личное и локальное — НЕ публиковать
+config.json
+app.log
+cache/
+debug/
+selftest/
+selftest_report.txt
+backup/
+dist/
+.venv/
+__pycache__/
+*.pyc
+icon.ico
+*.new
+# Ключи подписи — никогда не коммитить (закрытый ключ и так лежит вне папки)
+signing_key
+*.pem
+*.key
+build/
+*.spec
