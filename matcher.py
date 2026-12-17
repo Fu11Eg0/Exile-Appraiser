@@ -283,6 +283,29 @@ class Matcher:
             self._scale_cache[key] = hit
         return hit
 
+    @staticmethod
+    def _occupied_box(screen, grid):
+        """Прямоугольник занятых клеток (+ запас). Пустая клетка окна ритуала почти чёрная,
+        у предмета — синий фон и картинка."""
+        c, ox, oy = grid["cell"], grid["ox"], grid["oy"]
+        H, W = screen.shape[:2]
+        occ = []
+        for i in range(-1, int(W / c) + 2):
+            for j in range(-1, int(H / c) + 2):
+                x, y = int(round(ox + i * c)), int(round(oy + j * c))
+                if x < -2 or y < -2 or x + c > W + 2 or y + c > H + 2:
+                    continue
+                cell = screen[max(0, y + 5):max(0, y + int(c) - 5), max(0, x + 5):max(0, x + int(c) - 5)]
+                if cell.size and float(cell.reshape(-1, 3).mean(0).max()) >= 10:
+                    occ.append((i, j))
+        if not occ:
+            return 0, 0, 0, 0
+        pad = int(c * 0.35)
+        i0, i1 = min(i for i, _ in occ), max(i for i, _ in occ)
+        j0, j1 = min(j for _, j in occ), max(j for _, j in occ)
+        return (max(0, int(ox + i0 * c) - pad), max(0, int(oy + j0 * c) - pad),
+                min(W, int(ox + (i1 + 1) * c) + pad), min(H, int(oy + (j1 + 1) * c) + pad))
+
     # ---------- основной поиск ----------
     def scan(self, screen, cell_px: float, thr: float = 0.8, grid=None):
         bg = self.background(screen)
@@ -295,11 +318,16 @@ class Matcher:
             self._cache_key = key
             self._scale_cache = {}
         small_t, full_t, masks = self._cache
-        small = screen if f == 1.0 else cv2.resize(screen, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
+        # Ищем только там, где лежат предметы: обычно это 2–4 колонки из 12 — в разы быстрее
+        bx0, by0, bx1, by1 = self._occupied_box(screen, grid) if grid else (0, 0, screen.shape[1], screen.shape[0])
+        if bx1 <= bx0 or by1 <= by0:
+            return []
+        part = screen[by0:by1, bx0:bx1]
+        small = part if f == 1.0 else cv2.resize(part, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
         coarse_thr = thr - 0.15
 
         def coarse(i):
-            return [(s, x, y, i) for s, x, y in self._peaks(small, small_t[i], coarse_thr)]
+            return [(s, x + bx0 * f, y + by0 * f, i) for s, x, y in self._peaks(small, small_t[i], coarse_thr)]
 
         cands = [c for lst in self.pool.map(coarse, range(len(self.templates))) for c in lst]
 
@@ -518,7 +546,8 @@ class Matcher:
                     cands.append((int(ids[k]), i, j))
 
         found = []
-        for idx, i, j in cands:
+        plains = {}                                    # (клетка, размер) -> [(сходство, находка)]
+        for idx, i, j in dict.fromkeys(cands):         # без повторов
             tpl0, mask0 = full[idx], masks[idx]
             h, w = tpl0.shape[:2]
             x, y = pos(i, j)
@@ -533,9 +562,11 @@ class Matcher:
                 if k == 1.0:
                     tpl, mask = tpl0, mask0
                 else:
-                    ws, hs = max(4, int(round(w * k))), max(4, int(round(h * k)))
-                    tpl = cv2.resize(tpl0, (ws, hs), interpolation=cv2.INTER_AREA)
-                    mask = cv2.resize(mask0, (ws, hs), interpolation=cv2.INTER_NEAREST)
+                    # другие масштабы — только если картинка хоть немного похожа: экономит секунды
+                    # (маленькие омены в уменьшенном масштабе с первого взгляда похожи слабее — порог ниже)
+                    if best[0] < (0.45 if t.cw * t.ch > 1 else 0.25):
+                        break
+                    tpl, mask = self._scaled(("occ", idx), tpl0, mask0, k)
                 try:
                     r = cv2.matchTemplate(win, tpl, cv2.TM_CCOEFF_NORMED, mask=mask)
                 except cv2.error:
@@ -552,10 +583,22 @@ class Matcher:
             # тонкие картинки (посохи, луки) режутся на слишком мало кусочков — тогда
             # засчитываем полное сравнение по маске, но со строгим порогом
             score = max(tiles, plain if plain >= 0.8 else 0.0)
+            hit = {"score": score, "x": max(0, x - 3) + dx - (w - tw) // 2,
+                   "y": max(0, y - 3) + dy - (h - th) // 2,
+                   "w": w, "h": h, "entry": t.entry, "occluded": True}
             if score >= thr_tiles:
-                found.append({"score": score, "x": max(0, x - 3) + dx - (w - tw) // 2,
-                              "y": max(0, y - 3) + dy - (h - th) // 2,
-                              "w": w, "h": h, "entry": t.entry, "occluded": True})
+                found.append(hit)
+            elif t.cw * t.ch >= 4:
+                plains.setdefault((i, j, t.cw, t.ch), []).append((plain, hit))
+        # Крупный предмет, у которого в игре есть то, чего нет на иконке (гнёзда-дырки, руны),
+        # не дотягивает до порога. Но если один вариант явно лучше всех остальных — это он.
+        for group in plains.values():
+            group.sort(key=lambda g: -g[0])
+            best, hit = group[0]
+            second = group[1][0] if len(group) > 1 else 0.0
+            if best >= 0.72 and best - second >= 0.2:
+                hit["score"] = best
+                found.append(hit)
         return self._nms(found)
 
     @staticmethod

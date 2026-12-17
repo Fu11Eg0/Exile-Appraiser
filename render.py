@@ -133,7 +133,7 @@ class Scene:
         return x0, y0, x0 + pw, y0 + ph
 
     def banner(self, x, y, text, sub=None):
-        """Плашка сводки над окном ритуала + подпись автора."""
+        """Плашка сводки (под окном ритуала) + подпись автора."""
         k = self.style.get("scale", 1.0)
         f, fs = font(max(9, round(14 * k))), font(max(8, round(10 * k)), bold=False)
         sw = fs.getlength(AUTHOR) + 10
@@ -225,7 +225,12 @@ def build_scene(w, h, offset, results, summary, style):
         else:
             sc.pill((x0 + x1) / 2, y1 - 3, r["text"], col, size, extra=extra, extra_color=extra_col)
     if summary and not style.get("compact"):
-        sc.banner(ox, max(2, oy - round(36 * style.get("scale", 1.0))), summary)
+        # под сеткой (на полосе прогресса), чтобы не закрывать счётчик Tribute над ней
+        region_h = style.get("region_h")
+        if region_h:
+            sc.banner(ox, oy + region_h + 2, summary)
+        else:
+            sc.banner(ox, max(2, oy - round(36 * style.get("scale", 1.0))), summary)
     sc.finish()
     return sc
 

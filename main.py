@@ -202,6 +202,8 @@ class App:
         self.price_error = None
         self.update_info, self.update_checked = None, False
         self.last_snapshot = None    # последний скан для главной страницы панели
+        self._last_show_args = None  # с чем показан оверлей сейчас (чтобы вернуть после скана)
+        self._peeked = False
         self.capture_target = None   # окно настроек, ждущее новую комбинацию
         self.settings_win = None
         self._last_fire: dict[str, float] = {}
@@ -457,6 +459,11 @@ class App:
                 elif kind == "auto_hide":
                     self.overlay.hide()
                     self.shown_hits = []
+                elif kind == "peek_hide":          # на миг для скана (оверлей виден на записи)
+                    self.overlay.hide()
+                elif kind == "reshow":             # скан ничего нового не дал — возвращаем те же цены
+                    if self.shown_hits and self._last_show_args and not self.overlay.visible:
+                        self.overlay.show_results(*self._last_show_args)
                 elif kind == "select":
                     self._select()
                 elif kind == "refresh":
@@ -546,6 +553,7 @@ class App:
             self._fallback_overlay()
             self.overlay.show_results(*args)
         self.shown_hits = hits_results
+        self._last_show_args = args
         if source in ("manual", "debug") and self.cfg.get("auto_mode") == "after_hotkey":
             self.watching = True
 
@@ -582,8 +590,13 @@ class App:
     def _grab_clean(self):
         """Кадр без оверлея. На старой Windows прячем оверлей на мгновение."""
         if not self.overlay.capture_safe and self.overlay.visible:
-            self.q.put(("auto_hide",))
+            self.q.put(("peek_hide",))     # прячем только картинку, показанные цены помним
+            self._peeked = True
             time.sleep(0.12)
+            try:
+                return self._grab()
+            finally:
+                self.q.put(("reshow",))     # кадр снят — оверлей сразу обратно (скан идёт 1–3 с)
         return self._grab()
 
     @staticmethod
@@ -614,9 +627,11 @@ class App:
         """Следит за областью.
         1) Окно ритуала закрылось (сетки больше не видно) — сразу убираем цены, в любом режиме.
         2) Картинка изменилась и замерла (реролл, покупка) — пересканируем (если автоскан включён)."""
-        prev, misses = None, 0
+        prev = None
         while True:
-            time.sleep(float(self.cfg.get("auto_interval", 0.25)))
+            interval = float(self.cfg.get("auto_interval", 0.25))
+            # пока цены на экране — проверяем чаще, чтобы убрать их сразу после закрытия окна
+            time.sleep(min(interval, 0.12) if self.shown_hits else interval)
             mode = self.cfg.get("auto_mode", "after_hotkey")
             rescan = mode == "always" or (mode == "after_hotkey" and self.watching)
             if mode == "always" and not self.cfg.get("region") and self.matcher and not self.scan_lock.locked():
@@ -628,9 +643,10 @@ class App:
                     except Exception:
                         pass
                 continue
-            if (not (rescan or self.overlay.visible) or not self.matcher or not self.cfg.get("region")
+            grace = time.time() - getattr(self, "_closed_at", 0) < 4
+            if (not (rescan or self.overlay.visible or grace) or not self.matcher or not self.cfg.get("region")
                     or not self.cfg.get("cell_px") or self.scan_lock.locked()):
-                prev, misses = None, 0
+                prev = None
                 continue
             try:
                 frame, _ = self._grab()
@@ -638,16 +654,23 @@ class App:
                 continue
 
             if self.shown_hits:
-                g = self.matcher.grid(frame, self.cfg["cell_px"])
-                if not g or g["strength"] < 0.2:
-                    misses += 1
-                    if misses >= 2:  # ~0.5 с без сетки — окно закрыто
-                        misses = 0
-                        self.watching = False
-                        self.q.put(("auto_hide",))
-                        self.need_baseline = True
+                if not self._window_open(frame):   # окно ритуала закрыли — убираем цены сразу
+                    self._closed_at = time.time()
+                    self._was_watching = self.watching
+                    self.watching = False
+                    self.q.put(("auto_hide",))
+                    self.need_baseline = True
                     continue
-                misses = 0
+            elif (time.time() - getattr(self, "_closed_at", 0) < 4 and mode != "off"
+                  and not self.overlay.visible):
+                # цены убраны меньше 4 с назад, а сетка окна снова видна: это была огромная подсказка,
+                # а не закрытие окна — находим цены заново без нажатия клавиш
+                g = self.matcher.grid(frame, self.cfg["cell_px"])
+                if g and g["strength"] >= 0.2:
+                    self._closed_at = 0
+                    self.watching = getattr(self, "_was_watching", False) or mode == "always"
+                    self._scan("auto")
+                    continue
 
             if not rescan:
                 continue
@@ -661,12 +684,56 @@ class App:
                 continue
             if self._diff(small, self.last_frame) < 3.0:
                 continue                               # ничего не поменялось с прошлого скана
+            if not self.shown_hits:
+                # окно ритуала закрыто (сетки не видно) — тяжёлый скан не запускаем, просто играем
+                g = self.matcher.grid(frame, self.cfg["cell_px"])
+                if not g or g["strength"] < 0.2:
+                    self.last_frame = small
+                    continue
             self._scan("auto")
+
+    def _window_open(self, frame):
+        """Открыто ли ещё окно ритуала. Два признака, хватает любого:
+        1) хотя бы один показанный предмет всё ещё на своём месте — подсказка игры не закрывает все сразу,
+           а после закрытия окна пропадают все;
+        2) видна сетка пустых клеток справа от предметов (там нет наших рамок)."""
+        import cv2
+        import numpy as np
+        hits = self.shown_hits or []
+        snap = self.last_snapshot
+        if hits and snap is not None and snap["frame"].shape == frame.shape:
+            ref = snap["frame"]
+            for r in hits:
+                # середина предмета: рамки оверлея по краям, ценник внизу — их не трогаем
+                x0, x1 = r["x"] + r["w"] // 4, r["x"] + r["w"] * 3 // 4
+                y0, y1 = r["y"] + r["h"] // 5, r["y"] + r["h"] * 3 // 5
+                a, b = ref[y0:y1, x0:x1], frame[y0:y1, x0:x1]
+                if a.size < 64 or a.shape != b.shape:
+                    continue
+                ga = cv2.resize(cv2.cvtColor(a, cv2.COLOR_BGR2GRAY), (16, 16),
+                                interpolation=cv2.INTER_AREA).astype(np.float32).ravel()
+                gb = cv2.resize(cv2.cvtColor(b, cv2.COLOR_BGR2GRAY), (16, 16),
+                                interpolation=cv2.INTER_AREA).astype(np.float32).ravel()
+                if ga.std() < 8:            # почти однотонный кусок — по нему ничего не понять
+                    continue
+                # тот же рисунок (корреляция) и та же яркость — предмет на месте
+                corr = float(np.corrcoef(ga, gb)[0, 1]) if gb.std() > 1 else 0.0
+                if corr > 0.85 and float(np.abs(ga - gb).mean()) < 20:
+                    return True
+        cell = self.cfg["cell_px"]
+        sub = frame
+        if hits:
+            right = max(r["x"] + r["w"] for r in hits) + 4
+            if frame.shape[1] - right >= cell * 4:
+                sub = np.ascontiguousarray(frame[:, right:])
+        g = self.matcher.grid(sub, cell)
+        return bool(g and g["strength"] >= 0.2)
 
     # ---------- скан ----------
     def _scan(self, source):
         if not self.scan_lock.acquire(blocking=False):
             return
+        self._peeked = False
         try:
             if source in ("manual", "debug"):
                 time.sleep(0.08)  # оверлей успевает исчезнуть
@@ -734,7 +801,8 @@ class App:
                 return
             self.empty_streak = 0
 
-            if (source == "auto" and self.overlay.visible and self._is_subset(results, self.shown_hits)
+            # (смотрим на запомненные цены, а не на видимость: перед сканом оверлей мог спрятаться на миг)
+            if (source == "auto" and self.shown_hits and self._is_subset(results, self.shown_hits)
                     and not self._items_removed(frame, results)):
                 # Часть предметов закрыта подсказкой при наведении — оставляем старые цены
                 return
@@ -743,7 +811,8 @@ class App:
                 log.info("  %-40s %10s  (%.2f)", r["name"], r["text"], r["score"])
             summary = tr("{league}  •  итого ≈ {total}").format(league=self.db.league, total=self.db.fmt(total))
             if best:
-                summary += tr("   •   лучший: {name} — {price}").format(name=best["name"], price=best["text"])
+                summary += tr("   •   лучший: {name} — {price}").format(
+                    name=best["name"], price=best["text"].replace("★", "").strip())
             if source == "auto":
                 summary += tr("   •   авто")
             self.q.put(("results", results, summary, source))
@@ -757,6 +826,10 @@ class App:
             if source != "auto":
                 self.q.put(("msg", tr("Ошибка: {e}").format(e=e), "#FF5050", 6))
         finally:
+            if self._peeked:
+                # оверлей виден на скриншотах: следующий эталон для автоскана снимаем уже с ним,
+                # иначе каждый кадр «отличается» от чистого и скан крутится по кругу
+                self.need_baseline = True
             self.scan_lock.release()
 
     def _read_stacks(self, frame, hits, cell):

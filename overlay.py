@@ -137,7 +137,7 @@ class Overlay:
             else:
                 self._label((x0 + x1) / 2, y1 - 2, r["text"], col, size)
         if summary:
-            self._label(rx, max(20, ry - 4), summary, "#FFFFFF", 12, anchor="sw")
+            self._label(rx, ry + region[3] + 4, summary, "#FFFFFF", 12, anchor="nw")   # под сеткой
         self._show(seconds)
 
 
