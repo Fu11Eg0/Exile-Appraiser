@@ -55,17 +55,31 @@ def build():
     print("В релиз попадут файлы:\n   " + "\n   ".join(p.name for p in files))
     if input("Всё верно, ничего личного? [y/N] ").strip().lower() not in ("y", "д", "да", "yes"):
         sys.exit("Отменено")
+    # сначала пароль и ключ — архив собирается, только если подпись точно получится
+    import getpass
+    raw = PRIV.read_bytes()
+    key = None
+    for attempt in range(3):
+        pw = getpass.getpass("Пароль ключа подписи (символы не видны — это нормально): ").encode() \
+            if b"ENCRYPTED" in raw else None
+        try:
+            key = serialization.load_pem_private_key(raw, password=pw)
+            break
+        except (ValueError, TypeError):
+            print(f"Неверный пароль. Осталось попыток: {2 - attempt}")
+    if key is None:
+        sys.exit("Пароль не подошёл. Ничего не собрано — запусти release_2_build.bat ещё раз.")
     DIST.mkdir(exist_ok=True)
     out = DIST / "poe2_ritual_pricer.zip"
+    sig_file = DIST / "poe2_ritual_pricer.zip.sig"
+    sig_file.unlink(missing_ok=True)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for p in files:
             z.write(p, f"poe2_ritual_pricer/{p.name}")
-    import getpass
-    raw = PRIV.read_bytes()
-    pw = getpass.getpass("Пароль ключа подписи: ").encode() if b"ENCRYPTED" in raw else None
-    key = serialization.load_pem_private_key(raw, password=pw)
     sig = key.sign(out.read_bytes())
-    (DIST / "poe2_ritual_pricer.zip.sig").write_text(base64.b64encode(sig).decode() + "\n")
+    sig_file.write_text(base64.b64encode(sig).decode() + "\n")
+    print()
+    print("ГОТОВО. В папке dist два файла — оба нужно прикрепить к релизу.")
     print(f"Версия {version}: {len(files)} файлов -> {out}")
     print("Теперь создай релиз на GitHub с тегом", f"v{version}", "и прикрепи оба файла из папки dist:")
     print("   poe2_ritual_pricer.zip  и  poe2_ritual_pricer.zip.sig")

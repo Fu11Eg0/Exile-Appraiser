@@ -16,7 +16,7 @@ echo Если это новая версия - сначала увеличь ч�
 echo.
 pause
 "%PY%" make_release.py build
-if exist dist\poe2_ritual_pricer.zip start "" explorer dist
+if exist dist\poe2_ritual_pricer.zip.sig (start "" explorer dist) else (echo. & echo Подпись не создана - прочитай сообщение выше.)
 pause
 exit /b 0
 
