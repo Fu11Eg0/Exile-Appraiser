@@ -415,11 +415,14 @@ class Matcher:
         f = 0.25
         vecs = {}
         for idx, t in enumerate(self.templates):
-            small = composite(t.rgba, (t.cw * c * f, t.ch * c * f), bg).astype(np.float32).ravel()
+            img = composite(t.rgba, (t.cw * c * f, t.ch * c * f), bg).astype(np.float32)
+            small = img.ravel()
             small -= small.mean()
             n = np.linalg.norm(small)
-            vecs.setdefault((t.cw, t.ch), []).append((idx, small / n if n else small))
-        self._occ = {k: (np.array([i for i, _ in v]), np.stack([vv for _, vv in v])) for k, v in vecs.items()}
+            vecs.setdefault((t.cw, t.ch), []).append((idx, small / n if n else small, img.shape[:2]))
+        # размер уменьшенного шаблона запоминаем: вырез с экрана должен быть ровно таким же
+        self._occ = {k: (np.array([i for i, _, _ in v]), np.stack([vv for _, vv, _ in v]), v[0][2])
+                     for k, v in vecs.items()}
         self._occ_full = (self._prepare(range(len(self.templates)), c, bg), self._masks(c))
         self._occ_key = key
 
@@ -455,9 +458,8 @@ class Matcher:
         self._occ_prepare(c, self.background(screen))
         if (1, 1) not in self._occ:
             return hits
-        ids, mat = self._occ[(1, 1)]
+        ids, mat, (th, tw) = self._occ[(1, 1)]
         small_screen = cv2.resize(screen, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA).astype(np.float32)
-        tw = th = max(4, int(round(c * 0.25)))
         for h in hits:
             if abs(h["w"] - c) > c * 0.3 or abs(h["h"] - c) > c * 0.3:
                 continue
@@ -526,12 +528,11 @@ class Matcher:
         full, masks = self._occ_full
 
         cands = []
-        for (cw, ch), (ids, mat) in self._occ.items():
+        for (cw, ch), (ids, mat, (th, tw)) in self._occ.items():
             for (i, j) in free:
                 if not all((i + a, j + b) in free for a in range(cw) for b in range(ch)):
                     continue
                 x, y = pos(i, j)
-                tw, th = max(4, int(round(cw * c * 0.25))), max(4, int(round(ch * c * 0.25)))
                 sx, sy = int(round(x * 0.25)), int(round(y * 0.25))
                 patch = small_screen[max(0, sy):sy + th, max(0, sx):sx + tw]
                 if patch.shape[:2] != (th, tw):

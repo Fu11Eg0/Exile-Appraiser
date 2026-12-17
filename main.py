@@ -338,8 +338,8 @@ class App:
             self.cfg["region"] = r
             # размер клетки сразу, иначе автоскан ждёт ручного нажатия
             x, y = r[0] - mon["left"], r[1] - mon["top"]
-            g = self.matcher.grid(np.ascontiguousarray(full[y:y + r[3], x:x + r[2]]), mon["height"] * 0.0487)
-            self.cfg["cell_px"] = round(g["cell"], 2) if g and g["strength"] >= 0.2 else None
+            g = self._measure_cell(np.ascontiguousarray(full[y:y + r[3], x:x + r[2]]), mon["height"])
+            self.cfg["cell_px"] = round(g["cell"], 2) if g else None
             self.save()
             log.info("Область окна ритуала найдена автоматически: %s", r)
             if not quiet:
@@ -690,10 +690,11 @@ class App:
                 frame, screen_h = self._grab()
             except Exception:
                 continue
-            if not self.cfg.get("cell_px"):
-                # размер клетки ещё не знаем (новая область) — узнаём по сетке, без нажатия клавиш
-                g = self.matcher.grid(frame, screen_h * 0.0487)
-                if not g or g["strength"] < 0.2:
+            exp = self._expected_cell(screen_h)
+            if not self.cfg.get("cell_px") or abs(self.cfg["cell_px"] - exp) > exp * 0.12:
+                # размер клетки неизвестен или явно неверный — узнаём по сетке, без нажатия клавиш
+                g = self._measure_cell(frame, screen_h)
+                if not g:
                     continue
                 self.cfg["cell_px"] = round(g["cell"], 2)
                 self.save()
@@ -710,8 +711,7 @@ class App:
                   and not self.overlay.visible):
                 # цены убраны меньше 4 с назад, а сетка окна снова видна: это была огромная подсказка,
                 # а не закрытие окна — находим цены заново без нажатия клавиш
-                g = self.matcher.grid(frame, self.cfg["cell_px"])
-                if g and g["strength"] >= 0.2:
+                if self._measure_cell(frame, screen_h):
                     self._closed_at = 0
                     self.watching = getattr(self, "_was_watching", False) or mode == "always"
                     self._scan("auto")
@@ -725,8 +725,8 @@ class App:
             prev = small
             if mode == "always" and not self.shown_hits:
                 # Режим «Всегда»: окно ритуала только что появилось — сканируем сами, без клавиш
-                g = self.matcher.grid(frame, self.cfg["cell_px"])
-                if not g or g["strength"] < 0.2:          # окна нет — просто играем
+                g = self._measure_cell(frame, screen_h)
+                if not g:                                 # окна нет — просто играем
                     self._window_seen = self._user_hidden = False
                     self.last_frame = small
                     continue
@@ -744,11 +744,25 @@ class App:
                 continue                               # ничего не поменялось с прошлого скана
             if not self.shown_hits:
                 # окно ритуала закрыто (сетки не видно) — тяжёлый скан не запускаем, просто играем
-                g = self.matcher.grid(frame, self.cfg["cell_px"])
-                if not g or g["strength"] < 0.2:
+                if not self._measure_cell(frame, screen_h):
                     self.last_frame = small
                     continue
             self._scan("auto")
+
+    CELL_PER_HEIGHT = 52.66 / 1080      # клетка окна ритуала занимает ~4.9% высоты экрана
+
+    def _expected_cell(self, screen_h):
+        return screen_h * self.CELL_PER_HEIGHT
+
+    def _measure_cell(self, frame, screen_h):
+        """Сетка окна ритуала с проверкой размера клетки. Размер клетки задан разрешением экрана,
+        поэтому всегда ищем от него, а не от прошлого значения: иначе замер на кадре без окна
+        (игровой мир) «уводил» размер всё дальше — 52 → 48 → 42 → 35 → 26 px."""
+        exp = self._expected_cell(screen_h)
+        g = self.matcher.grid(frame, exp)
+        if g and g["strength"] >= 0.2 and abs(g["cell"] - exp) <= exp * 0.12:
+            return g
+        return None
 
     def _window_open(self, frame):
         """Открыто ли ещё окно ритуала. Два признака, хватает любого:
@@ -805,9 +819,8 @@ class App:
             t0 = time.time()
 
             # Размер клеток и их положение — по линиям сетки окна ритуала
-            guess = self.cfg.get("cell_px") or screen_h * 0.0487
-            grid = self.matcher.grid(frame, guess)
-            if grid and grid["strength"] >= 0.2:
+            grid = self._measure_cell(frame, screen_h)
+            if grid:
                 cell = grid["cell"]
                 if abs(cell - (self.cfg.get("cell_px") or 0)) > 0.5:
                     self.cfg["cell_px"] = round(cell, 2)
@@ -817,8 +830,8 @@ class App:
                 # сетки не видно: окно сдвинулось / сменилось разрешение — пробуем найти его заново
                 if source != "auto" and self._auto_find(quiet=True):
                     frame, screen_h = self._grab()
-                    grid = self.matcher.grid(frame, self.cfg.get("cell_px") or screen_h * 0.0487)
-                if grid and grid["strength"] >= 0.2:
+                    grid = self._measure_cell(frame, screen_h)
+                if grid:
                     cell = grid["cell"]
                     self.cfg["cell_px"] = round(cell, 2)
                     self.save()
