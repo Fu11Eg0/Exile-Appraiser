@@ -166,16 +166,16 @@ class Guide:
         self.step.pack(anchor="w")
         self.title = ttk.Label(top, text="", style="Head.TLabel")
         self.title.pack(anchor="w", pady=(2, 8))
+        bar = ttk.Frame(w, padding=(22, 8, 22, 18))
+        bar.pack(side="bottom", fill="x")          # кнопки — первыми снизу: их никогда не обрежет
+        self.dots = tk.Canvas(w, height=18, bg=T.BG, highlightthickness=0)
+        self.dots.pack(side="bottom", fill="x", pady=(10, 0))
         card = ttk.Frame(w, style="Card.TFrame", padding=(18, 14))
         card.pack(fill="both", expand=True, padx=22)
         self.text = ttk.Label(card, text="", style="Card.TLabel", wraplength=560, justify="left")
         self.text.pack(anchor="w")
         self.pic = tk.Label(card, bg=T.PANEL, bd=0)
         self.pic.pack(pady=(12, 0))
-        self.dots = tk.Canvas(w, height=18, bg=T.BG, highlightthickness=0)
-        self.dots.pack(fill="x", pady=(10, 0))
-        bar = ttk.Frame(w, padding=(22, 8, 22, 18))
-        bar.pack(fill="x")
         self.show_again = tk.BooleanVar(value=not self.app.cfg.get("guide_done", False))
         ttk.Checkbutton(bar, text=tr("Показывать при запуске"), variable=self.show_again,
                         style="TCheckbutton").pack(side="left")
@@ -187,9 +187,18 @@ class Guide:
         w.bind("<Left>", lambda e: self.back())
         w.bind("<Escape>", lambda e: self.finish())
         self._example = None
+        # высота окна — по самой высокой странице, чтобы при листании ничего не обрезалось
+        hh = 0
+        for i in range(len(self.pages)):
+            self.i = i
+            self.render()
+            w.update_idletasks()
+            hh = max(hh, w.winfo_reqheight())
+        self.i = 0
         self.render()
-        w.update_idletasks()
-        ww, hh = 640, w.winfo_reqheight()
+        ww = 640
+        hh = min(hh, w.winfo_screenheight() - 80)
+        self._height = hh
         w.geometry(f"{ww}x{hh}+{(w.winfo_screenwidth() - ww) // 2}+{max(20, (w.winfo_screenheight() - hh) // 3)}")
         w.focus_force()
 
@@ -220,6 +229,12 @@ class Guide:
         else:
             self.pic.config(image="")
             self.pic.pack_forget()
+        if getattr(self, "_height", None):             # страница выросла (например, догрузились иконки)
+            self.win.update_idletasks()
+            need = min(self.win.winfo_reqheight(), self.win.winfo_screenheight() - 80)
+            if need > self._height:
+                self._height = need
+                self.win.geometry(f"640x{need}")
         self.back_btn.state(["!disabled"] if self.i else ["disabled"])
         self.next_btn.config(text=tr("Начать") if self.i == len(self.pages) - 1 else tr("Далее"))
         d = self.dots

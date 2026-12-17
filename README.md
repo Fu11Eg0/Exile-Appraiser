@@ -26,7 +26,7 @@ by <b>Fu11Eg0</b></p>
 
 ## Установка (Windows 10/11)
 **Проще всего — установщик:**
-1. Открой раздел **[Releases](../../releases/latest)** (справа на странице проекта).
+1. Открой раздел **[Releases](../../releases)** (справа на странице проекта).
 2. Скачай `PoE2RitualPricer-Setup-X.Y.Z.exe` и запусти его. Python не нужен.
 3. Windows может показать «Система Windows защитила ваш компьютер»: у программы пока нет платной цифровой подписи. Нажми **«Подробнее» → «Выполнить в любом случае»**.
 4. Запусти **«PoE2 Ritual Pricer»** с рабочего стола — откроется гайд для новичков.
@@ -164,7 +164,7 @@ MIT — пользуйтесь свободно, но с указанием ав
 - Overlay size from 70% to 160% and a compact mode. Palettes can be shared as a short code or a file. The tray icon turns grey when the game isn't running and gets a yellow dot when prices are outdated.
 - Safe: it only looks at the screen — no input automation, no memory reading, nothing is sent anywhere. Updates are signed by the author.
 
-**Install:** download `PoE2RitualPricer-Setup-X.Y.Z.exe` from [Releases](../../releases/latest) and run it (if SmartScreen warns, click *More info → Run anyway*). Set the game to *Windowed Fullscreen*. Switch the interface language in the panel: *Service → Language*.
+**Install:** download `PoE2RitualPricer-Setup-X.Y.Z.exe` from [Releases](../../releases) and run it (if SmartScreen warns, click *More info → Run anyway*). Set the game to *Windowed Fullscreen*. Switch the interface language in the panel: *Service → Language*.
 
 **Use:** open the Ritual rewards and press **Alt + ]**. Press again to hide. After a reroll prices refresh by themselves.
 

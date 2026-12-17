@@ -94,7 +94,12 @@ class Scene:
         """Полупрозрачная «таблетка» с ценой. anchor: bottom — y это нижний край, top — верхний."""
         rgb = hex_rgb(color)
         f = font(size)
-        tw = f.getlength(text)
+        # ★ рисуется векторно: в шрифтах Windows (Segoe UI) этого символа нет — был бы пустой квадратик
+        star = text.startswith("★")
+        if star:
+            text = text[1:].lstrip()
+        sw = int(size * 0.95) + 4 if star else 0
+        tw = f.getlength(text) + sw
         ew = 0
         if extra:
             fe = font(max(8, size - 2))
@@ -115,7 +120,13 @@ class Scene:
         d = ImageDraw.Draw(self.base)
         d.rounded_rectangle((x0, y0, x0 + pw, y0 + ph), ph // 2, fill=(14, 14, 18, bg_a),
                             outline=rgb + (150,), width=1)
-        d.text((x0 + pad, y0 + 2), text, font=f, fill=lighten(rgb, 0.15) + (255,))
+        if star:
+            r_out = size * 0.48
+            scx, scy = x0 + pad + r_out, y0 + ph / 2
+            pts = [(scx + (r_out if i % 2 == 0 else r_out * 0.42) * math.sin(i * math.pi / 5),
+                    scy - (r_out if i % 2 == 0 else r_out * 0.42) * math.cos(i * math.pi / 5)) for i in range(10)]
+            d.polygon(pts, fill=lighten(rgb, 0.15) + (255,))
+        d.text((x0 + pad + sw, y0 + 2), text, font=f, fill=lighten(rgb, 0.15) + (255,))
         if extra:
             d.text((x0 + pad + tw + 4, y0 + 2 + (size - max(8, size - 2)) // 2 + 1), extra,
                    font=font(max(8, size - 2)), fill=hex_rgb(extra_color or "#9aa0aa") + (255,))
