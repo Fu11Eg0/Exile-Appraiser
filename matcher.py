@@ -10,6 +10,7 @@ import numpy as np
 log = logging.getLogger("matcher")
 
 GRID_COLS = 12  # ширина сетки окна награды ритуала в клетках
+SCALES = (0.98, 0.96, 0.94, 1.02)  # запасные масштабы: картинка в игре чуть отличается от иконки
 
 
 def load_rgba(path: str):
@@ -137,6 +138,7 @@ class Matcher:
         self.pool = ThreadPoolExecutor(max(2, (os.cpu_count() or 4)))
         self._cache_key = None
         self._cache = None
+        self._scale_cache = {}
         log.info("Шаблонов: %d (клетка арта %.0f px)", len(self.templates), self.art_cell)
 
     def update_prices(self, entries) -> int:
@@ -267,6 +269,20 @@ class Matcher:
                  cell, score, self.templates[ti].entry["name"])
         return cell, score
 
+    def _scaled(self, idx, tpl, mask, k):
+        """Шаблон и маска в масштабе k (кэшируется)."""
+        key = (idx, k, tpl.shape)
+        hit = self._scale_cache.get(key)
+        if hit is None:
+            h, w = tpl.shape[:2]
+            ws, hs = max(4, int(round(w * k))), max(4, int(round(h * k)))
+            hit = (cv2.resize(tpl, (ws, hs), interpolation=cv2.INTER_AREA),
+                   cv2.resize(mask, (ws, hs), interpolation=cv2.INTER_NEAREST))
+            if len(self._scale_cache) > 4000:
+                self._scale_cache.clear()
+            self._scale_cache[key] = hit
+        return hit
+
     # ---------- основной поиск ----------
     def scan(self, screen, cell_px: float, thr: float = 0.8, grid=None):
         bg = self.background(screen)
@@ -277,6 +293,7 @@ class Matcher:
             self._cache = (self._prepare(allidx, cell_px * f, bg), self._prepare(allidx, cell_px, bg),
                            self._masks(cell_px))
             self._cache_key = key
+            self._scale_cache = {}
         small_t, full_t, masks = self._cache
         small = screen if f == 1.0 else cv2.resize(screen, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
         coarse_thr = thr - 0.15
@@ -303,7 +320,24 @@ class Matcher:
             res = np.nan_to_num(res, nan=0.0, posinf=0.0, neginf=0.0)
             _, s, _, (dx, dy) = cv2.minMaxLoc(res)
             if s < thr:
-                return None
+                # Картинка в игре бывает на 2–6% меньше иконки с poe.ninja (особенно у длинного оружия) —
+                # перепроверяем чуть другим масштабом
+                for k in SCALES:
+                    t2, m2 = self._scaled(i, tpl, masks[i], k)
+                    if t2.shape[0] > crop.shape[0] or t2.shape[1] > crop.shape[1]:
+                        continue
+                    try:
+                        r2 = cv2.matchTemplate(crop, t2, cv2.TM_CCOEFF_NORMED, mask=m2)
+                    except cv2.error:
+                        r2 = cv2.matchTemplate(crop, t2, cv2.TM_CCOEFF_NORMED)
+                    _, s2, _, (dx2, dy2) = cv2.minMaxLoc(np.nan_to_num(r2, nan=0.0, posinf=0.0, neginf=0.0))
+                    if s2 > s:
+                        # центр уменьшенной картинки совпадает с центром клетки — пересчитываем угол
+                        s = s2
+                        dx = dx2 - (w - t2.shape[1]) // 2
+                        dy = dy2 - (h - t2.shape[0]) // 2
+                if s < thr:
+                    return None
             x, y = x0 + dx, y0 + dy
             if grid:  # предметы всегда стоят ровно по клеткам
                 c = grid["cell"]
@@ -495,7 +529,7 @@ class Matcher:
             # масштабе интерфейса картинка в клетке бывает на несколько процентов меньше
             t = self.templates[idx]
             best = None
-            for k in ((1.0, 0.96, 0.92) if t.cw * t.ch == 1 else (1.0,)):
+            for k in ((1.0, 0.98, 0.96, 0.94, 0.92) if t.cw * t.ch == 1 else (1.0,) + SCALES[:3]):
                 if k == 1.0:
                     tpl, mask = tpl0, mask0
                 else:
