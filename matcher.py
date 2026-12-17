@@ -596,7 +596,8 @@ class Matcher:
             group.sort(key=lambda g: -g[0])
             best, hit = group[0]
             second = group[1][0] if len(group) > 1 else 0.0
-            if best >= 0.72 and best - second >= 0.2:
+            # (красный фон «не хватает трибьюта» тоже немного сбивает цвета — для явного лидера порог ниже)
+            if (best >= 0.72 and best - second >= 0.2) or (best >= 0.68 and best - second >= 0.25):
                 hit["score"] = best
                 found.append(hit)
         return self._nms(found)

@@ -204,6 +204,7 @@ class App:
         self.last_snapshot = None    # последний скан для главной страницы панели
         self._last_show_args = None  # с чем показан оверлей сейчас (чтобы вернуть после скана)
         self._peeked = False
+        self._window_seen = self._user_hidden = False   # режим «Всегда»: окно уже сканировали / спрятано вручную
         self.capture_target = None   # окно настроек, ждущее новую комбинацию
         self.settings_win = None
         self._last_fire: dict[str, float] = {}
@@ -335,7 +336,10 @@ class App:
         r = [r[0] + mon["left"], r[1] + mon["top"], r[2], r[3]]
         if r != self.cfg.get("region"):
             self.cfg["region"] = r
-            self.cfg["cell_px"] = None
+            # размер клетки сразу, иначе автоскан ждёт ручного нажатия
+            x, y = r[0] - mon["left"], r[1] - mon["top"]
+            g = self.matcher.grid(np.ascontiguousarray(full[y:y + r[3], x:x + r[2]]), mon["height"] * 0.0487)
+            self.cfg["cell_px"] = round(g["cell"], 2) if g and g["strength"] >= 0.2 else None
             self.save()
             log.info("Область окна ритуала найдена автоматически: %s", r)
             if not quiet:
@@ -530,6 +534,7 @@ class App:
         self.overlay.set_show_on_capture(self.cfg.get("show_on_capture", False))
 
     def _user_hide(self):
+        self._user_hidden = True          # спрятал сам (Esc / клавиша) — не показываем снова в этом окне
         self._last_jackpots = set()
         self.overlay.hide()
         self.shown_hits = []
@@ -606,10 +611,43 @@ class App:
         return cv2.resize(g, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA).astype("int16")
 
     @staticmethod
-    def _diff(a, b):
+    def _diff(a, b, mask=None):
         if a is None or b is None or a.shape != b.shape:
             return 999.0
-        return float(abs(a - b).mean())
+        d = abs(a - b)
+        if mask is not None and mask.any():
+            return float(d[mask].mean())
+        return float(d.mean())
+
+    def _own_pixels_mask(self, shape):
+        """Если оверлей виден на снимках экрана (режим для записи), исключаем из сравнения кадров
+        места, где он сам рисует: рамки со свечением и ценники. Иначе пульсация джекпота выглядит
+        как «окно изменилось», и программа пересканирует без конца. Середина предметов остаётся —
+        реролл по-прежнему замечается."""
+        import numpy as np
+        if self.overlay.capture_safe or not self.overlay.visible or not self.shown_hits:
+            return None
+        key = (shape, id(self.shown_hits))
+        if getattr(self, "_mask_key", None) == key:
+            return self._mask
+        m = np.ones(shape, bool)
+        H, W = shape
+        k = 0.25                                   # кадр для сравнения уменьшен в 4 раза
+        b = 4                                      # ~16 px: рамка + свечение
+        below = self.cfg.get("label_position") == "below"
+        for r in self.shown_hits:
+            x0, y0 = int(r["x"] * k), int(r["y"] * k)
+            x1, y1 = int((r["x"] + r["w"]) * k), int((r["y"] + r["h"]) * k)
+            ys, ye = max(0, y0 - b), min(H, y1 + b + (10 if below else 0))
+            xs, xe = max(0, x0 - b - (6 if below else 0)), min(W, x1 + b + (6 if below else 0))
+            m[ys:ye, xs:xe] = False
+            # середину предмета (без нижней трети, где ценник) сравниваем
+            cy0, cy1 = y0 + b, y1 - max(b, int((y1 - y0) * 0.35))
+            cx0, cx1 = x0 + b, x1 - b
+            if cy1 > cy0 and cx1 > cx0:
+                m[cy0:cy1, cx0:cx1] = True
+        self._mask_key, self._mask = key, m
+        return m
 
     # ---------- ручной скан ----------
     def _manual_scan(self, source="manual"):
@@ -645,13 +683,20 @@ class App:
                 continue
             grace = time.time() - getattr(self, "_closed_at", 0) < 4
             if (not (rescan or self.overlay.visible or grace) or not self.matcher or not self.cfg.get("region")
-                    or not self.cfg.get("cell_px") or self.scan_lock.locked()):
+                    or self.scan_lock.locked()):
                 prev = None
                 continue
             try:
-                frame, _ = self._grab()
+                frame, screen_h = self._grab()
             except Exception:
                 continue
+            if not self.cfg.get("cell_px"):
+                # размер клетки ещё не знаем (новая область) — узнаём по сетке, без нажатия клавиш
+                g = self.matcher.grid(frame, screen_h * 0.0487)
+                if not g or g["strength"] < 0.2:
+                    continue
+                self.cfg["cell_px"] = round(g["cell"], 2)
+                self.save()
 
             if self.shown_hits:
                 if not self._window_open(frame):   # окно ритуала закрыли — убираем цены сразу
@@ -675,14 +720,27 @@ class App:
             if not rescan:
                 continue
             small = self._small(frame)
-            stable = self._diff(small, prev) < 2.0   # картинка замерла (анимация реролла закончилась)
+            mask = self._own_pixels_mask(small.shape)  # где на снимке наши рамки, ценники, свечение
+            stable = self._diff(small, prev, mask) < 2.0   # картинка замерла (анимация реролла закончилась)
             prev = small
+            if mode == "always" and not self.shown_hits:
+                # Режим «Всегда»: окно ритуала только что появилось — сканируем сами, без клавиш
+                g = self.matcher.grid(frame, self.cfg["cell_px"])
+                if not g or g["strength"] < 0.2:          # окна нет — просто играем
+                    self._window_seen = self._user_hidden = False
+                    self.last_frame = small
+                    continue
+                if not self._window_seen and stable and not self._user_hidden:
+                    self._window_seen = True
+                    self.need_baseline = False
+                    self._scan("auto")
+                    continue
             if not stable:
                 continue
             if self.need_baseline:                    # запоминаем кадр, ничего не сканируя
                 self.last_frame, self.need_baseline = small, False
                 continue
-            if self._diff(small, self.last_frame) < 3.0:
+            if self._diff(small, self.last_frame, mask) < 3.0:
                 continue                               # ничего не поменялось с прошлого скана
             if not self.shown_hits:
                 # окно ритуала закрыто (сетки не видно) — тяжёлый скан не запускаем, просто играем
