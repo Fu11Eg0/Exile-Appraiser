@@ -136,8 +136,13 @@ class Overlay:
                 self._label((x0 + x1) / 2, y1 + 4, r["text"], col, size, anchor="n")
             else:
                 self._label((x0 + x1) / 2, y1 - 2, r["text"], col, size)
-        if summary:
-            self._label(rx, ry + region[3] + 4, summary, "#FFFFFF", 12, anchor="nw")   # под сеткой
+        if summary:                                  # надпись под сеткой, по центру
+            text = summary.get("text", "") if isinstance(summary, dict) else summary
+            warm = isinstance(summary, dict) and summary.get("kind") == "defer"
+            grid = (cfg or {}).get("_grid")
+            cx = rx + (grid[0] + 6.08 * grid[2] if grid else region[2] / 2)
+            cy = ry + (grid[1] + 10.7 * grid[2] if grid else region[3] + 12)
+            self._label(cx, cy, text, "#FF9C8A" if warm else "#F0D9A8", 12, anchor="center")
         self._show(seconds)
 
 

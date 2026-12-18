@@ -2,19 +2,81 @@
 import tkinter as tk
 from tkinter import ttk
 
-BG = "#15171c"        # фон окна
-PANEL = "#1d2027"     # карточки / вкладки
-PANEL_2 = "#252932"   # поля ввода, кнопки
-BORDER = "#323743"
-TEXT = "#e4e6eb"
-MUTED = "#8c919c"
-GOLD = "#d9a441"      # акцент — золото ритуала
-GOLD_DIM = "#a77b2c"
-GREEN = "#35e07a"
-RED = "#ff5c5c"
-ORANGE = "#f0a640"
-SIDEBAR = "#101216"   # левое меню
-HOVER = "#191c22"
+# Темы оформления окна программы. Цвета ценников в игре задаются отдельно — палитрой.
+THEMES = {
+    "dark": {"name": "Тёмная", "dark": True,
+             "BG": "#15171c", "PANEL": "#1d2027", "PANEL_2": "#252932", "BORDER": "#323743",
+             "TEXT": "#e4e6eb", "MUTED": "#8c919c", "GOLD": "#d9a441", "GOLD_DIM": "#a77b2c",
+             "GREEN": "#35e07a", "RED": "#ff5c5c", "ORANGE": "#f0a640", "SIDEBAR": "#101216",
+             "HOVER": "#191c22", "SELECT": "#2a2f3a", "ACTIVE": "#2e333d", "GOLD_HOT": "#e6b55a",
+             "ON_GOLD": "#1a1408", "OFF": "#5d626d"},
+    "graphite": {"name": "Графит (светлее)", "dark": True,
+                 "BG": "#24272e", "PANEL": "#2e323a", "PANEL_2": "#3a3f49", "BORDER": "#4f5562",
+                 "TEXT": "#f4f5f7", "MUTED": "#b9bec8", "GOLD": "#f0bb52", "GOLD_DIM": "#b8872e",
+                 "GREEN": "#4ff08f", "RED": "#ff7070", "ORANGE": "#ffb658", "SIDEBAR": "#1b1e23",
+                 "HOVER": "#292d34", "SELECT": "#454b57", "ACTIVE": "#474d59", "GOLD_HOT": "#f7cd78",
+                 "ON_GOLD": "#1a1408", "OFF": "#7d838f"},
+    "contrast": {"name": "Высокий контраст", "dark": True,
+                 "BG": "#000000", "PANEL": "#0c0c0c", "PANEL_2": "#1e1e1e", "BORDER": "#8a8a8a",
+                 "TEXT": "#ffffff", "MUTED": "#dcdcdc", "GOLD": "#ffd23f", "GOLD_DIM": "#c9971a",
+                 "GREEN": "#44ff90", "RED": "#ff6b6b", "ORANGE": "#ffb84d", "SIDEBAR": "#000000",
+                 "HOVER": "#1c1c1c", "SELECT": "#3d3d3d", "ACTIVE": "#333333", "GOLD_HOT": "#ffe07a",
+                 "ON_GOLD": "#000000", "OFF": "#9a9a9a"},
+    "light": {"name": "Светлая", "dark": False,
+              "BG": "#eceef2", "PANEL": "#ffffff", "PANEL_2": "#e4e7ec", "BORDER": "#c3c8d1",
+              "TEXT": "#16191f", "MUTED": "#555b66", "GOLD": "#8f600b", "GOLD_DIM": "#c4922c",
+              "GREEN": "#13834a", "RED": "#cc2f2f", "ORANGE": "#b35c00", "SIDEBAR": "#e1e4ea",
+              "HOVER": "#d6dae1", "SELECT": "#f2e2bd", "ACTIVE": "#d5d9e0", "GOLD_HOT": "#a8741a",
+              "ON_GOLD": "#ffffff", "OFF": "#8a909b"},
+    "ritual": {"name": "Ритуал (бордовая)", "dark": True,
+               "BG": "#1b1013", "PANEL": "#26161a", "PANEL_2": "#341e24", "BORDER": "#55313a",
+               "TEXT": "#f3e8e5", "MUTED": "#bfa29e", "GOLD": "#e7b552", "GOLD_DIM": "#a97a2e",
+               "GREEN": "#44e083", "RED": "#ff6464", "ORANGE": "#f3a845", "SIDEBAR": "#130a0c",
+               "HOVER": "#211216", "SELECT": "#452830", "ACTIVE": "#40242b", "GOLD_HOT": "#f0c674",
+               "ON_GOLD": "#1a1006", "OFF": "#7a6064"},
+}
+DEFAULT = "dark"
+CURRENT = DEFAULT
+BG = PANEL = PANEL_2 = BORDER = TEXT = MUTED = GOLD = GOLD_DIM = GREEN = RED = ORANGE = ""
+SIDEBAR = HOVER = SELECT = ACTIVE = GOLD_HOT = ON_GOLD = OFF = ""
+IS_DARK = True
+
+
+def set_theme(name):
+    """Включает тему (цвета модуля меняются). Окна после этого нужно перестроить — см. Dashboard.rebuild."""
+    global CURRENT, IS_DARK
+    t = THEMES.get(name) or THEMES[DEFAULT]
+    CURRENT = name if name in THEMES else DEFAULT
+    IS_DARK = t["dark"]
+    g = globals()
+    for k, v in t.items():
+        if k.isupper():
+            g[k] = v
+
+
+set_theme(DEFAULT)
+
+
+def readable(color):
+    """Цвет из палитры ценников, но читаемый на фоне текущей темы: на светлой — затемняем,
+    пока контраст с белым не станет нормальным (≥ 4.5:1)."""
+    if IS_DARK:
+        return color
+    try:
+        r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+    except (ValueError, TypeError):
+        return TEXT
+
+    def lum(r, g, b):
+        def ch(v):
+            v /= 255
+            return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+        return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+    for _ in range(40):
+        if 1.05 / (lum(r, g, b) + 0.05) >= 4.5:
+            break
+        r, g, b = int(r * 0.92), int(g * 0.92), int(b * 0.92)
+    return f"#{r:02x}{g:02x}{b:02x}"
 
 FONT = ("Segoe UI", 10)
 FONT_B = ("Segoe UI", 10, "bold")
@@ -50,14 +112,14 @@ def apply(root: tk.Misc):
 
     st.configure("TButton", background=PANEL_2, foreground=TEXT, padding=(12, 6), borderwidth=1,
                  relief="flat")
-    st.map("TButton", background=[("pressed", BORDER), ("active", "#2e333d")],
+    st.map("TButton", background=[("pressed", BORDER), ("active", ACTIVE)],
            bordercolor=[("focus", GOLD_DIM)])
-    st.configure("Accent.TButton", background=GOLD, foreground="#1a1408", font=FONT_B)
-    st.map("Accent.TButton", background=[("pressed", GOLD_DIM), ("active", "#e6b55a")])
+    st.configure("Accent.TButton", background=GOLD, foreground=ON_GOLD, font=FONT_B)
+    st.map("Accent.TButton", background=[("pressed", GOLD_DIM), ("active", GOLD_HOT)])
     st.configure("Key.TButton", background=PANEL_2, foreground=GOLD, font=FONT_B, padding=(10, 5),
                  width=18)
-    st.map("Key.TButton", background=[("active", "#2e333d")])
-    st.configure("Capture.TButton", background=GOLD_DIM, foreground="#ffffff", font=FONT_B,
+    st.map("Key.TButton", background=[("active", ACTIVE)])
+    st.configure("Capture.TButton", background=GOLD_DIM, foreground=ON_GOLD, font=FONT_B,
                  padding=(10, 5), width=18)
 
     for w in ("TCheckbutton", "TRadiobutton"):
@@ -71,11 +133,11 @@ def apply(root: tk.Misc):
     st.map("TCombobox", fieldbackground=[("readonly", PANEL_2)], foreground=[("readonly", TEXT)])
     st.configure("Horizontal.TScale", background=GOLD, troughcolor=PANEL_2, bordercolor=PANEL,
                  lightcolor=GOLD, darkcolor=GOLD_DIM, sliderlength=18, sliderthickness=16)
-    st.map("Horizontal.TScale", background=[("active", "#e6b55a")])
+    st.map("Horizontal.TScale", background=[("active", GOLD_HOT)])
     # таблица цен
     st.configure("Price.Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT, rowheight=28,
                  borderwidth=0, font=FONT)
-    st.map("Price.Treeview", background=[("selected", "#2a2f3a")], foreground=[("selected", TEXT)])
+    st.map("Price.Treeview", background=[("selected", SELECT)], foreground=[("selected", TEXT)])
     st.configure("Price.Treeview.Heading", background=PANEL_2, foreground=MUTED, font=FONT_SMALL,
                  relief="flat", borderwidth=0, padding=(8, 6))
     st.map("Price.Treeview.Heading", background=[("active", BORDER)], foreground=[("active", TEXT)])
@@ -96,7 +158,7 @@ def apply(root: tk.Misc):
 
 
 def dark_titlebar(win: tk.Misc):
-    """Тёмный заголовок окна на Windows 10/11."""
+    """Заголовок окна в цвет темы (тёмный или светлый) на Windows 10/11."""
     import ctypes
     import sys
     if sys.platform != "win32":
@@ -104,7 +166,7 @@ def dark_titlebar(win: tk.Misc):
     try:
         win.update_idletasks()
         hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
-        val = ctypes.c_int(1)
+        val = ctypes.c_int(1 if IS_DARK else 0)
         for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (новые и старые сборки)
             if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(val), 4) == 0:
                 break
@@ -126,9 +188,9 @@ def card(parent, title=None, sub=None):
 class ScrollFrame(ttk.Frame):
     """Прокручиваемая страница: колёсико мыши работает, полоса прокрутки видна только при нужде."""
 
-    def __init__(self, parent, bg=PANEL, **kw):
+    def __init__(self, parent, bg=None, **kw):
         super().__init__(parent, style="Card.TFrame", **kw)
-        self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
+        self.canvas = tk.Canvas(self, bg=bg or PANEL, highlightthickness=0, bd=0)
         self.bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
         self.inner = ttk.Frame(self.canvas, style="Card.TFrame", padding=(14, 14))
         self._win = self.canvas.create_window(0, 0, anchor="nw", window=self.inner)

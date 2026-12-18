@@ -178,7 +178,7 @@ class LayeredOverlay:
         k = max(1.0, style["scale"])
         M, TOP = int(40 * k), int(50 * k)   # запас по краям для свечения и ценников «под предметом»
         x, y, w, h = region
-        style["region_h"] = h
+        style["region_h"], style["region_w"] = h, w
         BOT = M + (int(34 * k) if summary else 0)   # снизу ещё место под плашку сводки
         W, H = w + 2 * M, h + BOT + TOP
         scene = render.build_scene(W, H, (M, TOP), results, summary, style)

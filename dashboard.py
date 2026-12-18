@@ -12,6 +12,8 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import colorchooser, ttk
 
+import numpy as np
+
 import theme as T
 from i18n import tr
 
@@ -47,7 +49,9 @@ PALETTES = {
     "contrast":   (tr("Максимальный контраст"), {"jackpot": "#FFFF00", "good": "#00FF66", "mid": "#00E5FF", "trash": "#FF2D2D"}),
 }
 
-TIER_LABELS = [("jackpot", tr("Джекпот")), ("good", tr("Дорого")), ("mid", tr("Средне")), ("trash", tr("Дёшево"))]
+TIER_LABELS = [("mythic", tr("Мифик")), ("jackpot", tr("Джекпот")), ("good", tr("Дорого")), ("mid", tr("Средне")),
+               ("trash", tr("Дёшево"))]
+MYTHIC_COLOR = "#E58CFF"     # мифик в таблице цен; в игре у него радужная переливающаяся рамка
 
 EXCHANGE_LABELS = {
     "Ritual": tr("Омены и саги"), "Currency": tr("Валюта"), "Essences": tr("Эссенции"), "SoulCores": tr("Ядра душ"),
@@ -77,14 +81,19 @@ NAV = [
     ("home",    tr("Главная"),  tr("Состояние программы и быстрые действия")),
     ("prices",  tr("Цены"),     tr("Все цены с poe.ninja: поиск и сортировка")),
     ("keys",    tr("Клавиши"),  tr("Горячие клавиши и проверка, не заняты ли они игрой")),
+    ("look",    tr("Вид"),      tr("Тема программы, валюта цен, палитры и цвета рамок")),
     ("scan",    tr("Скан"),     tr("Автоскан, точность и поиск окна ритуала")),
-    ("look",    tr("Вид"),      tr("Валюта цен, палитры и цвета рамок")),
     ("overlay", tr("Оверлей"),  tr("Размер, ценники и эффекты")),
     ("sound",   tr("Звук"),     tr("Звук джекпота")),
     ("league",  tr("Лига"),     tr("Лига, автообновление цен и категории предметов")),
-    ("service", tr("Сервис"),   tr("Язык, обновления, самопроверка и файлы")),
+    ("service", tr("Сервис"),   tr("Язык, обновления, отчёт об ошибке и файлы")),
 ]
-LEVEL_COLORS = {"ok": T.GREEN, "warn": T.ORANGE, "bad": T.RED, "off": "#5d626d", "gold": T.GOLD}
+# Основное меню — то, что нужно почти всем. Остальное спрятано в раскрывающийся раздел «Дополнительно».
+MAIN_NAV = ("home", "prices", "keys", "look")
+
+
+def level_color(level):
+    return {"ok": T.GREEN, "warn": T.ORANGE, "bad": T.RED, "off": T.OFF, "gold": T.GOLD}.get(level, T.MUTED)
 
 
 class Dashboard:
@@ -102,12 +111,13 @@ class Dashboard:
         self._build()
 
     # ================= каркас: меню слева + страница справа =================
-    def _build(self):
+    def _build(self, rebuild=False):
         r = self.root
         r.title("PoE 2 Ritual Pricer")
         r.configure(bg=T.BG)
         r.minsize(900, 660)
-        r.geometry("1000x800")
+        if not rebuild:
+            r.geometry("1000x800")
         r.protocol("WM_DELETE_WINDOW", self.hide)
         from PIL import ImageTk
         try:
@@ -121,6 +131,7 @@ class Dashboard:
         # ---------- левое меню ----------
         side = tk.Frame(r, bg=T.SIDEBAR, width=212)
         side.pack(side="left", fill="y")
+        self._side = side
         side.pack_propagate(False)
         brand = tk.Frame(side, bg=T.SIDEBAR)
         brand.pack(fill="x", padx=16, pady=(18, 20))
@@ -134,8 +145,17 @@ class Dashboard:
 
         import icons
         self.nav = {}
+        main_box = tk.Frame(side, bg=T.SIDEBAR)
+        main_box.pack(fill="x")
+        more = tk.Frame(side, bg=T.SIDEBAR, cursor="hand2")
+        more.pack(fill="x", padx=10, pady=(10, 1))
+        self._more_lbl = tk.Label(more, text="", bg=T.SIDEBAR, fg=T.MUTED, font=T.FONT_SMALL, cursor="hand2")
+        self._more_lbl.pack(side="left", padx=(15, 0), pady=4)
+        for w in (more, self._more_lbl):
+            w.bind("<Button-1>", lambda e: self._toggle_more())
+        self._more_box = tk.Frame(side, bg=T.SIDEBAR)
         for key, title, _ in NAV:
-            row = tk.Frame(side, bg=T.SIDEBAR, cursor="hand2")
+            row = tk.Frame(main_box if key in MAIN_NAV else self._more_box, bg=T.SIDEBAR, cursor="hand2")
             row.pack(fill="x", padx=10, pady=1)
             bar = tk.Frame(row, width=3, bg=T.SIDEBAR)
             bar.pack(side="left", fill="y")
@@ -150,6 +170,8 @@ class Dashboard:
                 w.bind("<Enter>", lambda e, k=key: self._nav_hover(k, True))
                 w.bind("<Leave>", lambda e, k=key: self._nav_hover(k, False))
 
+        self._show_more(bool(self.cfg.get("nav_more", False)), save=False)
+
         bottom = tk.Frame(side, bg=T.SIDEBAR)
         bottom.pack(side="bottom", fill="x", padx=18, pady=16)
         self.badge = tk.Label(bottom, text=tr("● работает"), bg=T.SIDEBAR, fg=T.GREEN, font=T.FONT_SMALL,
@@ -162,6 +184,7 @@ class Dashboard:
         # ---------- страница ----------
         main = ttk.Frame(r)
         main.pack(side="left", fill="both", expand=True)
+        self._main = main
         head = ttk.Frame(main, padding=(22, 16, 22, 10))
         head.pack(fill="x")
         self.page_title = ttk.Label(head, text="", style="Head.TLabel")
@@ -195,6 +218,53 @@ class Dashboard:
         self.select("home")
         self.refresh_status()
 
+    def _show_more(self, on, save=True):
+        self._more_open = on
+        self._more_lbl.config(text=(tr("Дополнительно") + ("  ▾" if on else "  ▸")).upper())
+        if on:
+            self._more_box.pack(fill="x", after=self._more_lbl.master)
+        else:
+            self._more_box.pack_forget()
+        if save and bool(self.cfg.get("nav_more", False)) != on:
+            self.cfg["nav_more"] = on
+            self.app.save()
+
+    def _toggle_more(self):
+        if self._more_open and self.current not in MAIN_NAV:
+            self.select("home")              # прячем раздел, в котором сейчас стоим, — уходим на главную
+        self._show_more(not self._more_open)
+
+    def rebuild(self):
+        """Перерисовывает окно целиком — после смены темы оформления. Открытая страница сохраняется."""
+        page = self.current or "home"
+        self._cancel_capture()
+        self._hide_confirm()
+        for w in (getattr(self, "_side", None), getattr(self, "_main", None)):
+            if w is not None:
+                w.destroy()
+        self.key_buttons, self.key_hints, self.previews = {}, {}, []
+        self.current = None
+        self._leagues_loaded = False
+        if hasattr(self, "_prev_scene"):
+            del self._prev_scene
+        T.apply(self.root)
+        self._build(rebuild=True)
+        self.select(page)
+        if self.root.winfo_viewable():
+            T.dark_titlebar(self.root)
+            if page == "league":
+                self._load_leagues()
+
+    def _set_ui_theme(self):
+        names = {tr(v["name"]): k for k, v in T.THEMES.items()}
+        key = names.get(self.ui_theme_var.get())
+        if not key or key == T.CURRENT:
+            return
+        self.cfg["ui_theme"] = key
+        self.app.save()
+        T.set_theme(key)
+        self.root.after(10, self.rebuild)       # после того как список закроется
+
     def _nav_hover(self, key, on):
         if key == self.current:
             return
@@ -207,6 +277,8 @@ class Dashboard:
     def select(self, key):
         if key not in self.frames:
             return
+        if key not in MAIN_NAV and not getattr(self, "_more_open", True):
+            self._show_more(True)            # открыли раздел из «Дополнительно» (например, из уведомления)
         if self.current == key:
             return
         if self.current:
@@ -309,7 +381,7 @@ class Dashboard:
         for key, name, level, text in rows:
             if key not in self.indicators:
                 continue
-            col = LEVEL_COLORS.get(level, T.MUTED)
+            col = level_color(level)
             if col not in self._dots:
                 from PIL import ImageTk
                 self._dots[col] = ImageTk.PhotoImage(icons.dot(col, 14))
@@ -429,6 +501,7 @@ class Dashboard:
         self._sort = ("price", True)
         self._table_dirty = True
         self._icon_cache, self._icon_photos = {}, {}
+        self._rows, self._shown_state = None, None
         ttk.Label(p, text=tr("Клик по заголовку — сортировка. Двойной клик по строке — скопировать название "
                              "(вставь в поиск тайника или на трейд)."), style="Muted.TLabel",
                   wraplength=720, justify="left").pack(anchor="w", pady=(8, 0))
@@ -459,33 +532,96 @@ class Dashboard:
                 self.table_info.config(text=tr("Цены ещё загружаются…"))
             return
         self._table_dirty = False
+        self._sync_rows()
         self._load_table_icons()
         self._fill_table()
 
+    def _row_values(self, e):
+        db = self.app.db
+        v = e.get("value") or 0
+        trend = e.get("trend")
+        labels = {**EXCHANGE_LABELS, **UNIQUE_LABELS}
+        return ((labels.get(e.get("category"), e.get("category", "")), db.fmt(v),
+                 f"{trend:+.0f}%" if trend is not None else "—",
+                 e.get("listings") if e.get("listings") is not None else "—"),
+                self._tier(db.to_chaos(v), v))
+
+    def _sync_rows(self):
+        """Строки таблицы создаются один раз. Потом поиск и сортировка только переставляют готовые строки
+        (одной командой), а при новых ценах меняются лишь изменившиеся значения. Раньше вся таблица
+        (~1150 строк с картинками) пересоздавалась на каждую букву поиска — на Windows это и лагало."""
+        tv, db = self.table, self.app.db
+        rows = getattr(self, "_rows", None)
+        if rows is None:
+            rows = self._rows = {}            # ключ предмета -> (iid, значения, тег)
+        seen = set()
+        for e in db.entries:
+            key = (e.get("kind"), e.get("category"), e["name"])
+            if key in seen:
+                continue
+            seen.add(key)
+            vals, tag = self._row_values(e)
+            old = rows.get(key)
+            if old is None:
+                iid = tv.insert("", "end", text="  " + e["name"], image=self._icon_for(e.get("icon_path")),
+                                values=vals, tags=(tag,))
+                rows[key] = [iid, vals, tag, e]
+            else:
+                if old[1] != vals or old[2] != tag:
+                    tv.item(old[0], values=vals, tags=(tag,))
+                old[1], old[2], old[3] = vals, tag, e
+        for key in [k for k in rows if k not in seen]:    # предмет пропал с poe.ninja
+            tv.delete(rows.pop(key)[0])
+
+    def _icons_dir(self):
+        d = Path(self.app.cache_dir) / "icons24"
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return None
+        return d
+
     def _load_table_icons(self):
-        """Иконки уменьшаются в фоне, чтобы панель не подвисала."""
+        """Иконки 24 px готовятся в фоне один раз и хранятся на диске (cache/icons24) — дальше
+        таблица открывается сразу, без нарезки картинок при каждом запуске."""
         todo = [e["icon_path"] for e in self.app.db.entries
                 if e.get("icon_path") and e["icon_path"] not in self._icon_cache]
         if not todo:
             return
+        store = self._icons_dir()
 
         def work():
             from PIL import Image
             out = {}
             for path in dict.fromkeys(todo):
                 try:
+                    small = store / Path(path).name if store else None
+                    if small and small.exists() and small.stat().st_mtime >= Path(path).stat().st_mtime:
+                        out[path] = Image.open(small).convert("RGBA")
+                        out[path].load()
+                        continue
                     im = Image.open(path).convert("RGBA")
-                    bbox = im.getchannel("A").point(lambda a: 255 if a > 8 else 0).getbbox()
-                    if bbox:
-                        im = im.crop(bbox)
+                    a = np.asarray(im.getchannel("A"))
+                    ys, xs = np.nonzero(a > 8)
+                    if len(xs):
+                        im = im.crop((int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1))
                     im.thumbnail((22, 22), Image.LANCZOS)
                     canvas = Image.new("RGBA", (24, 24), (0, 0, 0, 0))
                     canvas.alpha_composite(im, ((24 - im.width) // 2, (24 - im.height) // 2))
                     out[path] = canvas
+                    if small:
+                        canvas.save(small)
                 except Exception:
                     out[path] = None
-            self.app.q.put(("call", lambda: (self._icon_cache.update(out), self._fill_table())))
+            self.app.q.put(("call", lambda: self._apply_icons(out)))
         threading.Thread(target=work, daemon=True).start()
+
+    def _apply_icons(self, out):
+        self._icon_cache.update(out)
+        tv = self.table
+        for iid, _vals, _tag, e in getattr(self, "_rows", {}).values():
+            if e.get("icon_path") in out and out[e["icon_path"]] is not None:
+                tv.item(iid, image=self._icon_for(e["icon_path"]))
 
     def _icon_for(self, path):
         if path not in self._icon_photos:
@@ -510,40 +646,43 @@ class Dashboard:
         return labels.get(e.get("category")) == cat
 
     def _tier(self, chaos, div):
-        t = {**{"jackpot_div": 2.0, "good_chaos": 5, "mid_chaos": 1}, **self.cfg.get("tiers", {})}
+        t = {**{"jackpot_div": 2.0, "good_chaos": 5, "mid_chaos": 1, "mythic_div": 50.0}, **self.cfg.get("tiers", {})}
+        if div >= float(t.get("mythic_div") or 50):
+            return "mythic"
         return "jackpot" if div >= t["jackpot_div"] else "good" if chaos >= t["good_chaos"] \
             else "mid" if chaos >= t["mid_chaos"] else "trash"
 
     def _fill_table(self):
         db, tv = self.app.db, self.table
-        if not db:
+        if not db or not getattr(self, "_rows", None):
             return
         q = self.search_var.get().strip().lower()
         if q == self._search_hint.lower():
             q = ""
         cat = self.cat_filter.get()
         labels = {**EXCHANGE_LABELS, **UNIQUE_LABELS}
-        rows = [e for e in db.entries if (not q or q in e["name"].lower()) and self._category_match(e, cat)]
         key, rev = self._sort
-        getter = {"#0": lambda e: e["name"].lower(), "cat": lambda e: labels.get(e.get("category"), ""),
-                  "price": lambda e: e.get("value") or 0, "trend": lambda e: e.get("trend") or 0,
-                  "listings": lambda e: e.get("listings") or 0}[key]
+        state = (q, cat, key, rev, getattr(db, "timestamp", None), getattr(db, "unit", None), len(self._rows),
+                 T.CURRENT, repr(self.cfg.get("colors")), repr(self.cfg.get("tiers")))
+        if state == getattr(self, "_shown_state", None):
+            return                                    # ничего не поменялось — не трогаем таблицу
+        self._shown_state = state
+        rows = [r for r in self._rows.values()
+                if (not q or q in r[3]["name"].lower()) and self._category_match(r[3], cat)]
+        getter = {"#0": lambda r: r[3]["name"].lower(), "cat": lambda r: labels.get(r[3].get("category"), ""),
+                  "price": lambda r: r[3].get("value") or 0, "trend": lambda r: r[3].get("trend") or 0,
+                  "listings": lambda r: r[3].get("listings") or 0}[key]
         rows.sort(key=getter, reverse=rev)
         for col, title in self._heads.items():
             arrow = (" ▼" if rev else " ▲") if col == key else ""
             tv.heading(col, text=title + arrow)
         for tier in ("jackpot", "good", "mid", "trash"):
-            tv.tag_configure(tier, foreground=self.cfg["colors"][tier] if tier != "trash" else T.MUTED)
-        tv.delete(*tv.get_children())
-        for e in rows[:1500]:
-            v = e.get("value") or 0
-            trend = e.get("trend")
-            tv.insert("", "end", text="  " + e["name"], image=self._icon_for(e.get("icon_path")),
-                      values=(labels.get(e.get("category"), e.get("category", "")), db.fmt(v),
-                              f"{trend:+.0f}%" if trend is not None else "—",
-                              e.get("listings") if e.get("listings") is not None else "—"),
-                      tags=(self._tier(db.to_chaos(v), v),))
-        self.table_info.config(text=tr("Показано {n} из {m}").format(n=min(len(rows), 1500), m=len(db.entries)))
+            tv.tag_configure(tier, foreground=T.readable(self.cfg["colors"][tier]) if tier != "trash" else T.MUTED)
+        tv.tag_configure("mythic", foreground=T.readable(MYTHIC_COLOR), font=T.FONT_B)
+        tv.set_children("", *[r[0] for r in rows])    # одна команда: нужные строки, в нужном порядке
+        if rows:
+            tv.yview_moveto(0)
+        self.table_info.config(text=tr("Показано {n} из {m}").format(n=len(rows), m=len(self._rows)))
 
     def _sort_by(self, col):
         key, rev = self._sort
@@ -720,7 +859,10 @@ class Dashboard:
         row.pack(fill="x", pady=(4, 0))
         ttk.Button(row, text=tr("Найти сейчас"), command=self._find_now).pack(side="left", padx=(0, 8))
         ttk.Button(row, text=tr("Выбрать область заново"), command=lambda: self._act("select")).pack(side="left")
-        ttk.Button(row, text=tr("Сбросить размер клетки"), command=self._reset_cell).pack(side="left", padx=8)
+        ttk.Button(row, text=tr("Сбросить определение окна"), command=self._reset_window).pack(side="left", padx=8)
+        ttk.Label(c, text=tr("Если цены встают криво, долго ищутся или окно находится не там — сбрось: программа "
+                             "забудет сохранённую область и размер клеток и найдёт окно ритуала заново."),
+                  style="Muted.TLabel", wraplength=640, justify="left").pack(anchor="w", pady=(6, 0))
         self._save_scan(init=True)
 
     def _save_scan(self, init=False):
@@ -737,13 +879,39 @@ class Dashboard:
         self.save("scan")
         self.refresh_status()
 
-    def _reset_cell(self):
+    def _reset_window(self):
+        """Забыть всё, что программа выучила об окне ритуала, и найти его заново."""
+        self.cfg["region"] = None
         self.cfg["cell_px"] = None
         self.save("scan")
+        app = self.app
+        app.need_baseline = True
+        app._window_seen = app._user_hidden = False
+        app.last_frame = None
+        app.q.put(("auto_hide",))
+        import logging
+        logging.getLogger("main").info("Определение окна сброшено пользователем")
+        self.app.q.put(("msg", tr("Определение окна сброшено — ищу окно ритуала заново"), "#35E07A", 3))
         self.refresh_status()
+        self._find_now()
 
     # ================= Вид =================
     def _look(self, p):
+        c = T.card(p, tr("Оформление программы"),
+                   tr("Цвета этого окна. Ценники в игре настраиваются ниже — палитрой."))
+        row = ttk.Frame(c, style="Card.TFrame")
+        row.pack(fill="x", pady=(4, 0))
+        labels = [tr(v["name"]) for v in T.THEMES.values()]
+        self.ui_theme_var = tk.StringVar(value=tr(T.THEMES[T.CURRENT]["name"]))
+        box = ttk.Combobox(row, textvariable=self.ui_theme_var, values=labels, state="readonly", width=24)
+        box.pack(side="left")
+        box.bind("<<ComboboxSelected>>", lambda e: self._set_ui_theme())
+        sw = tk.Frame(row, bg=T.PANEL)
+        sw.pack(side="left", padx=12)
+        for col in (T.BG, T.PANEL, T.TEXT, T.GOLD):
+            tk.Frame(sw, bg=col, width=18, height=18, highlightthickness=1,
+                     highlightbackground=T.BORDER).pack(side="left", padx=2)
+
         c = T.card(p, tr("Валюта цен"), tr("В режимах «Хаосы» и «Экзальты» цена от 1 div всё равно пишется в дивайнах — так короче."))
         row = ttk.Frame(c, style="Card.TFrame")
         row.pack(fill="x", pady=(2, 0))
@@ -779,19 +947,25 @@ class Dashboard:
         grid = ttk.Frame(c, style="Card.TFrame")
         grid.pack(fill="x", pady=(4, 0))
         self.swatches = {}
-        self.tier_vars = {"jackpot": tk.DoubleVar(), "good": tk.DoubleVar(), "mid": tk.DoubleVar()}
+        self.tier_vars = {"mythic": tk.DoubleVar(), "jackpot": tk.DoubleVar(), "good": tk.DoubleVar(),
+                          "mid": tk.DoubleVar()}
         self.unit_labels = {}
         self._load_tiers()
-        units = {"jackpot": (tr("от"), "div"), "good": (tr("от"), self._unit_sym()), "mid": (tr("от"), self._unit_sym())}
+        units = {"mythic": (tr("от"), "div"), "jackpot": (tr("от"), "div"), "good": (tr("от"), self._unit_sym()), "mid": (tr("от"), self._unit_sym())}
         for row, (tier, label) in enumerate(TIER_LABELS):
-            sw = tk.Canvas(grid, width=26, height=26, bg=T.PANEL, highlightthickness=0, cursor="hand2")
+            sw = tk.Canvas(grid, width=26, height=26, bg=T.PANEL, highlightthickness=0,
+                           cursor="hand2" if tier != "mythic" else "")
             sw.grid(row=row, column=0, pady=3)
-            sw.bind("<Button-1>", lambda e, k=tier: self._pick_color(k))
-            self.swatches[tier] = sw
+            if tier == "mythic":                 # цвет не выбирается: радуга поверх золотой рамки
+                for i, col in enumerate(("#ff6b6b", "#ffd36b", "#7dff8a", "#6bd6ff", "#b07bff", "#ff7be0")):
+                    sw.create_arc(3, 3, 23, 23, start=i * 60, extent=60, fill=col, outline="")
+            else:
+                sw.bind("<Button-1>", lambda e, k=tier: self._pick_color(k))
+                self.swatches[tier] = sw
             ttk.Label(grid, text=label, style="Card.TLabel", width=10).grid(row=row, column=1, sticky="w", padx=8)
             if tier in self.tier_vars:
                 ttk.Label(grid, text=units[tier][0], style="Card.TLabel").grid(row=row, column=2)
-                ttk.Spinbox(grid, from_=0, to=1000, increment=0.5 if tier == "jackpot" else 1,
+                ttk.Spinbox(grid, from_=0, to=5000, increment={"jackpot": 0.5, "mythic": 5}.get(tier, 1),
                             textvariable=self.tier_vars[tier], width=6,
                             command=self._save_look).grid(row=row, column=3, padx=6)
                 lbl = ttk.Label(grid, text=units[tier][1], style="Card.TLabel")
@@ -805,7 +979,11 @@ class Dashboard:
 
         self._add_preview(p)
         self._preview_t0 = time.time()
-        self._draw_preview()
+        if getattr(self, "_preview_loop", False):     # окно перестроено: цикл анимации уже идёт
+            self._draw_preview(static=True)
+        else:
+            self._preview_loop = True
+            self._draw_preview()
 
     def _add_preview(self, p):
         c = T.card(p, tr("Предпросмотр"))
@@ -835,8 +1013,9 @@ class Dashboard:
         return round(v, 2) if v < 1 else round(v, 1) if v < 10 else round(v)
 
     def _load_tiers(self):
-        t = {**{"jackpot_div": 2.0, "good_chaos": 5, "mid_chaos": 1}, **self.cfg.get("tiers", {})}
+        t = {**{"jackpot_div": 2.0, "good_chaos": 5, "mid_chaos": 1, "mythic_div": 50.0}, **self.cfg.get("tiers", {})}
         self._loading = True
+        self.tier_vars["mythic"].set(t.get("mythic_div") or 50.0)
         self.tier_vars["jackpot"].set(t["jackpot_div"])
         self.tier_vars["good"].set(self._nice(self._chaos_to_unit(t["good_chaos"])))
         self.tier_vars["mid"].set(self._nice(self._chaos_to_unit(t["mid_chaos"])))
@@ -975,7 +1154,8 @@ class Dashboard:
         if getattr(self, "_loading", False):
             return
         try:
-            self.cfg["tiers"] = {"jackpot_div": float(self.tier_vars["jackpot"].get()),
+            self.cfg["tiers"] = {"mythic_div": max(0.1, float(self.tier_vars["mythic"].get())),
+                                 "jackpot_div": float(self.tier_vars["jackpot"].get()),
                                  "good_chaos": round(self._unit_to_chaos(float(self.tier_vars["good"].get())), 3),
                                  "mid_chaos": round(self._unit_to_chaos(float(self.tier_vars["mid"].get())), 3)}
         except (tk.TclError, ValueError):
@@ -1003,22 +1183,24 @@ class Dashboard:
             W, H, box = 680, int(130 + 46 * (k - 1)), 64
             bg = Image.new("RGBA", (W, H), (11, 12, 16, 255))
             d = ImageDraw.Draw(bg)
-            gap = (W - 4 * box) / 5
+            gap = (W - 5 * box) / 6
             results = []
             db = self.app.db
             f = db.fmt if db else (lambda v: f"{v * 30:.1f}c" if v < 1 else f"{v:.1f} div")
-            samples = [("jackpot", "★ " + f(6.7), 12, None), ("good", f(0.37), -20, None),
-                       ("mid", f(0.057), None, True), ("trash", f(0.0067), None, None)]
+            samples = [("mythic", "★ " + f(74), None, None), ("jackpot", "★ " + f(6.7), 12, None),
+                       ("good", f(0.37), -20, None), ("mid", f(0.057), None, True), ("trash", f(0.0067), None, None)]
             if self.cfg.get("compact_mode"):
                 samples = [(t, x.replace("★ ", ""), tr_, lo) for t, x, tr_, lo in samples]
             for n, (tier, text, trend, low) in enumerate(samples):
+                mythic = tier == "mythic"
+                tier = "jackpot" if mythic else tier
                 x0 = int(gap + n * (box + gap))
                 y0 = 34
                 d.rounded_rectangle((x0, y0, x0 + box, y0 + box), 4, fill=(18, 24, 52, 255))
                 if tier == "trash" and self.cfg.get("hide_trash"):
                     continue
                 results.append({"x": x0, "y": y0, "w": box, "h": box, "tier": tier, "text": text,
-                                "trend": trend, "lowconf": low})
+                                "trend": trend, "lowconf": low, "mythic": mythic})
             style = render.style_from_cfg(self.cfg)
             self._prev_bg = bg
             self._prev_scene = render.build_scene(W, H, (0, 0), results, None, style)
@@ -1079,7 +1261,8 @@ class Dashboard:
         c = T.card(p, tr("Эффекты"))
         self.glow = tk.BooleanVar(value=self.cfg.get("overlay_glow", True))
         self.pulse = tk.BooleanVar(value=self.cfg.get("jackpot_pulse", True))
-        self.show_summary = tk.BooleanVar(value=self.cfg.get("show_summary", True))
+        self.scan_status = tk.BooleanVar(value=self.cfg.get("scan_status", True))
+        self.defer_hint = tk.BooleanVar(value=self.cfg.get("defer_hint", True))
         self.hide_trash = tk.BooleanVar(value=self.cfg.get("hide_trash", False))
         self.show_trend = tk.BooleanVar(value=self.cfg.get("show_trend", True))
         self.show_conf = tk.BooleanVar(value=self.cfg.get("show_confidence", True))
@@ -1087,7 +1270,8 @@ class Dashboard:
         for var, text in ((self.read_stacks, tr("Учитывать количество в стопке: «×5 1.2 div» — цена всей стопки")),
                           (self.glow, tr("Мягкое свечение рамок")),
                           (self.pulse, tr("Пульсация золотой рамки у джекпота")),
-                          (self.show_summary, tr("Плашка с суммой и самым дорогим предметом над окном")),
+                          (self.scan_status, tr("Плашка «Считаю цены…» под окном, пока ищутся цены — видно, что программа работает")),
+                          (self.defer_hint, tr("⏳ и плашка «Отложи…» — дорогая вещь на красном фоне (не хватает трибьюта)")),
                           (self.hide_trash, tr("Не рисовать рамки у дешёвых предметов")),
                           (self.show_trend, tr("▲▼ — цена за неделю выросла или упала больше чем на 15%")),
                           (self.show_conf, tr("? — мало лотов на рынке, цена может быть неточной"))):
@@ -1121,7 +1305,8 @@ class Dashboard:
         self.cfg["overlay_glow"] = bool(self.glow.get())
         self.cfg["read_stacks"] = bool(self.read_stacks.get())
         self.cfg["jackpot_pulse"] = bool(self.pulse.get())
-        self.cfg["show_summary"] = bool(self.show_summary.get())
+        self.cfg["scan_status"] = bool(self.scan_status.get())
+        self.cfg["defer_hint"] = bool(self.defer_hint.get())
         self.cfg["hide_trash"] = bool(self.hide_trash.get())
         self.cfg["show_trend"] = bool(self.show_trend.get())
         self.cfg["show_confidence"] = bool(self.show_conf.get())
@@ -1248,6 +1433,33 @@ class Dashboard:
         self.cat_status.config(text=tr("Сохранено. Нажми «Обновить цены сейчас», чтобы применить."))
 
     # ================= Сервис =================
+    def _make_report(self):
+        self.report_info.config(text=tr("Собираю отчёт…"))
+
+        def work():
+            try:
+                import bugreport
+                path = bugreport.make_report(self.app)
+            except Exception as e:
+                import logging
+                logging.getLogger("report").exception("Отчёт не создан")
+                msg = tr("Не получилось создать отчёт: {e}").format(e=e)
+                self.app.q.put(("call", lambda: self.report_info.config(text=msg)))
+                return
+
+            def done():
+                self.report_info.config(text=tr("Готово: {name} — на рабочем столе.").format(name=path.name))
+                if sys.platform == "win32":
+                    subprocess.Popen(["explorer", "/select,", str(path)])
+            self.app.q.put(("call", done))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _open_issue(self):
+        import webbrowser
+        import bugreport
+        repo = (self.cfg.get("update_repo") or "Fu11Eg0/poe2-ritual-pricer").strip()
+        webbrowser.open(bugreport.issue_url(repo, self.app.version))
+
     def _service(self, p):
         c = T.card(p, tr("Язык / Language"))
         row = ttk.Frame(c, style="Card.TFrame")
@@ -1267,6 +1479,17 @@ class Dashboard:
         self.autostart = tk.BooleanVar(value=STARTUP_LNK.exists())
         ttk.Checkbutton(c, text=tr("Запускать вместе с Windows (тихо, в трей)"), variable=self.autostart,
                         command=self._toggle_autostart).pack(anchor="w", pady=(4, 0))
+
+        c = T.card(p, tr("Отчёт об ошибке"),
+                   tr("Что-то работает не так? Нажми — на рабочем столе появится архив с журналом, настройками и "
+                      "снимком окна ритуала с последнего скана. Имя пользователя и пути к папкам в нём скрыты. "
+                      "Пришли архив автору или прикрепи к проблеме на GitHub."))
+        row = ttk.Frame(c, style="Card.TFrame")
+        row.pack(fill="x", pady=(4, 0))
+        ttk.Button(row, text=tr("Создать отчёт"), style="Accent.TButton", command=self._make_report).pack(side="left")
+        ttk.Button(row, text=tr("Сообщить на GitHub"), command=self._open_issue).pack(side="left", padx=8)
+        self.report_info = ttk.Label(c, text="", style="Muted.TLabel", wraplength=640, justify="left")
+        self.report_info.pack(anchor="w", pady=(6, 0))
 
         c = T.card(p, tr("Обновления"),
                    tr("Новые версии берутся из релизов GitHub и ставятся, только если подпись автора совпала."))

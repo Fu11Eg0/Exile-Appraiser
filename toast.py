@@ -66,7 +66,7 @@ class Toast:
             row.pack(fill="x", pady=(10, 0))
             for text_, cmd, accent in ((button, on_click, True), (tr("Позже"), None, False)):
                 b = tk.Label(row, text=text_, padx=12, pady=4, cursor="hand2", font=T.FONT_B if accent else T.FONT,
-                             bg=T.GOLD if accent else T.PANEL_2, fg="#1a1408" if accent else T.TEXT)
+                             bg=T.GOLD if accent else T.PANEL_2, fg=T.ON_GOLD if accent else T.TEXT)
                 b.pack(side="left", padx=(0, 8))
                 b.bind("<Button-1>", lambda e, c=cmd: (self.close(), c and c()))
 

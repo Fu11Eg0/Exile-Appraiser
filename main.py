@@ -59,16 +59,20 @@ DEFAULT_CONFIG = {
     "hotkeys": DEFAULT_HOTKEYS,
     # Цвета: золото от jackpot_div дивайнов, зелёный от good_chaos, голубой от mid_chaos,
     # всё что дешевле mid_chaos — красный
-    "tiers": {"jackpot_div": 2.0, "good_chaos": 5, "mid_chaos": 1},
+    "tiers": {"jackpot_div": 2.0, "good_chaos": 5, "mid_chaos": 1, "mythic_div": 50.0},
     "price_currency": "chaos",   # в чём писать цены: chaos / exalted / divine
     "read_stacks": True,         # читать число в стопке и умножать цену
     "colors": {"jackpot": "#FFC832", "good": "#35E07A", "mid": "#8AB4F8", "trash": "#FF5050"},
     "label_font_size": 0,        # 0 — подбирается по размеру клетки
     "label_position": "inside",  # inside — внизу предмета, below — под предметом
     "show_summary": True,
+    "defer_hint": True,
+    "scan_status": True,          # плашка «Считаю цены…» под окном, пока идёт первый скан
+    "nav_more": False,
     "hide_trash": False,
     # оверлей
     "palette": "ritual",
+    "ui_theme": "dark",
     "overlay_glow": True,
     "jackpot_pulse": True,
     "label_alpha": 0.82,
@@ -183,6 +187,7 @@ class App:
         i18n.set_language(self.cfg.get("language", "auto"))   # до импорта окон с подписями
         self.root = tk.Tk()
         self.root.withdraw()
+        theme.set_theme(self.cfg.get("ui_theme", "dark"))
         theme.apply(self.root)
         self.overlay = None
         if sys.platform == "win32":
@@ -463,6 +468,20 @@ class App:
                 elif kind == "auto_hide":
                     self.overlay.hide()
                     self.shown_hits = []
+                    self._status_shown = False
+                elif kind == "scan_status":
+                    if not self.shown_hits and self.cfg.get("region"):
+                        try:
+                            self.overlay.show_results(self.cfg["region"], [],
+                                                      {"text": tr("Считаю цены…"), "kind": "scan"}, 0,
+                                                      self._cfg_with_grid())
+                            self._status_shown = True
+                        except Exception:
+                            log.exception("Плашка статуса не показалась")
+                elif kind == "scan_status_clear":
+                    if getattr(self, "_status_shown", False) and not self.shown_hits:
+                        self.overlay.hide()
+                    self._status_shown = False
                 elif kind == "peek_hide":          # на миг для скана (оверлей виден на записи)
                     self.overlay.hide()
                 elif kind == "reshow":             # скан ничего нового не дал — возвращаем те же цены
@@ -548,9 +567,9 @@ class App:
         self._last_jackpots = jackpots
         auto = self.cfg.get("auto_mode") != "off"
         secs = 0 if auto else self.cfg.get("overlay_seconds", 20)
-        show_sum = self.cfg.get("show_summary", True) and not self.cfg.get("compact_mode")
+        show_sum = bool(summary) and not self.cfg.get("compact_mode")
         args = (self.cfg["region"], hits_results, summary if show_sum else None,
-                secs, self.cfg)
+                secs, self._cfg_with_grid())
         try:
             self.overlay.show_results(*args)
         except Exception:
@@ -558,6 +577,7 @@ class App:
             self._fallback_overlay()
             self.overlay.show_results(*args)
         self.shown_hits = hits_results
+        self._status_shown = False
         self._last_show_args = args
         if source in ("manual", "debug") and self.cfg.get("auto_mode") == "after_hotkey":
             self.watching = True
@@ -847,6 +867,10 @@ class App:
                         return
                     hits = []
                     cell = None
+            if grid:
+                self._remember_grid(grid)
+            if cell and grid and not self.shown_hits and self.cfg.get("scan_status", True):
+                self.q.put(("scan_status",))       # сразу видно, что программа работает
             if cell:
                 hits = self.matcher.scan(frame, cell, self.cfg.get("match_threshold", 0.8), grid=grid)
                 if grid:  # предметы под курсором / рамкой выделения
@@ -857,6 +881,9 @@ class App:
             if source == "debug":
                 self._dump_debug(frame, grid, cell, hits)
             self.last_frame = self._small(frame)
+            self._mark_unaffordable(frame, hits)
+            if grid and hits:
+                self._remember_grid(grid, hits)
             results, total, best = self._price(hits)
             log.info("[%s] найдено %d предметов за %.2f c", source, len(results), time.time() - t0)
 
@@ -880,12 +907,17 @@ class App:
 
             for r in sorted(results, key=lambda r: -r["value"]):
                 log.info("  %-40s %10s  (%.2f)", r["name"], r["text"], r["score"])
-            summary = tr("{league}  •  итого ≈ {total}").format(league=self.db.league, total=self.db.fmt(total))
-            if best:
-                summary += tr("   •   лучший: {name} — {price}").format(
-                    name=best["name"], price=best["text"].replace("★", "").strip())
-            if source == "auto":
-                summary += tr("   •   авто")
+            # Плашка под окном — только когда есть что сделать: дорогая вещь не по карману — отложи
+            defer = max((r for r in results if r.get("defer")), key=lambda r: r["value"], default=None)
+            summary = None
+            if defer:
+                price = defer["text"].replace("⏳", "").replace("★", "").strip()
+                more = sum(1 for r in results if r.get("defer")) - 1
+                # Две строки: крупно «ОТЛОЖИ», под ним мелко — что и почему (длинное название сокращается)
+                summary = {"kind": "defer", "title": tr("ОТЛОЖИ"), "name": defer["name"], "price": price,
+                           "reason": tr("мало трибьюта"),
+                           "more": tr("и ещё {n}").format(n=more) if more > 0 else "",
+                           "text": tr("Отложи: {name} — {price} (мало трибьюта)").format(name=defer["name"], price=price)}
             self.q.put(("results", results, summary, source))
             self.last_snapshot = {"frame": frame, "results": results, "total": total, "best": best,
                                   "t": time.time()}
@@ -897,6 +929,7 @@ class App:
             if source != "auto":
                 self.q.put(("msg", tr("Ошибка: {e}").format(e=e), "#FF5050", 6))
         finally:
+            self.q.put(("scan_status_clear",))      # цен нет — плашку «Считаю цены…» убираем
             if self._peeked:
                 # оверлей виден на скриншотах: следующий эталон для автоскана снимаем уже с ним,
                 # иначе каждый кадр «отличается» от чистого и скан крутится по кругу
@@ -920,6 +953,49 @@ class App:
                     cache.clear()
             if cache[key]:
                 h["count"] = cache[key]
+
+    def _remember_grid(self, grid, hits=None):
+        """Где внутри области лежит сетка 12×10 (левый край, верх, клетка) — по ней надпись под окном
+        ставится ровно по центру над кнопкой «Offer tribute». Линии сетки известны с точностью до клетки;
+        окно ритуала всегда 12×10, поэтому сетку ставим по центру области (автопоиск так её и выделяет),
+        а найденные предметы только поправляют: ни один не может торчать за край сетки.
+        (Самый левый/верхний предмет не годится как край: обычные вещи без цены не распознаются.)"""
+        region = self.cfg.get("region")
+        if not grid or not region:
+            return
+        c = grid["cell"]
+
+        def edge(off, size, n, starts, ends):
+            e = off + round(((size - n * c) / 2 - off) / c) * c
+            if starts and min(starts) < e - c * 0.5:          # предмет выше/левее сетки — сдвигаем
+                e -= round((e - min(starts)) / c) * c
+            if ends and max(ends) > e + n * c + c * 0.5:      # предмет ниже/правее — сдвигаем
+                e += round((max(ends) - (e + n * c)) / c) * c
+            return e
+        hits = hits or []
+        gx = edge(grid["ox"], region[2], 12, [h["x"] for h in hits], [h["x"] + h["w"] for h in hits])
+        gy = edge(grid["oy"], region[3], 10, [h["y"] for h in hits], [h["y"] + h["h"] for h in hits])
+        self._grid_geom = (round(gx, 1), round(gy, 1), round(c, 2))
+
+    def _cfg_with_grid(self):
+        cfg = dict(self.cfg)
+        cfg["_grid"] = getattr(self, "_grid_geom", None)
+        return cfg
+
+    @staticmethod
+    def _mark_unaffordable(frame, hits):
+        """Красный фон клетки = на предмет не хватает трибьюта. Обычный фон тёмно-синий (~2,2,25),
+        красный (~38,2,2) — смотрим узкую рамку по краю предмета, где нет самой картинки."""
+        import numpy as np
+        for h in hits:
+            x, y, w, hh = int(h["x"]), int(h["y"]), int(h["w"]), int(h["h"])
+            a = frame[max(0, y):y + hh, max(0, x):x + w]
+            if a.shape[0] < 12 or a.shape[1] < 12:
+                continue
+            ring = np.concatenate([a[3:6].reshape(-1, 3), a[-6:-3].reshape(-1, 3),
+                                   a[:, 3:6].reshape(-1, 3), a[:, -6:-3].reshape(-1, 3)])
+            b, g, r = np.median(ring, 0)
+            h["red"] = bool(r >= 18 and r > 3 * max(b, 1) and r > 3 * max(g, 1))
 
     def _dump_debug(self, frame, grid, cell, hits):
         """Alt+D: сохраняет скриншот области, разметку и список совпадений в папку debug/."""
@@ -981,7 +1057,8 @@ class App:
             n = hit.get("count") or 1
             v = e["value"] * n                       # цена всей стопки
             c = self.db.to_chaos(v)
-            if v >= t["jackpot_div"]:
+            mythic = v >= float(t.get("mythic_div") or 50)   # реальный джекпот: переливающаяся рамка
+            if v >= t["jackpot_div"] or mythic:
                 tier = "jackpot"
             elif c >= t["good_chaos"]:
                 tier = "good"
@@ -999,6 +1076,10 @@ class App:
                 text += " ?"  # одинаковая картинка у нескольких предметов — наведи и проверь
             if tier == "jackpot" and not compact:
                 text = "★ " + text
+            # красный фон — на предмет не хватает трибьюта: дорогую вещь лучше отложить, чем потерять при реролле
+            defer = bool(hit.get("red")) and tier in ("jackpot", "good") and self.cfg.get("defer_hint", True)
+            if defer:
+                text = "⏳ " + text.replace("★ ", "")
             if tier == "trash" and self.cfg.get("hide_trash"):
                 total += v
                 continue
@@ -1006,7 +1087,8 @@ class App:
             r = {**{k: hit[k] for k in ("x", "y", "w", "h", "score")},
                  "name": e["name"], "value": v, "tier": tier, "text": text,
                  "trend": trend if trend is not None and abs(trend) >= 15 else None,
-                 "lowconf": e.get("kind") == "unique" and e.get("listings") is not None and e["listings"] < 5}
+                 "lowconf": e.get("kind") == "unique" and e.get("listings") is not None and e["listings"] < 5,
+                 "defer": defer, "mythic": mythic}
             results.append(r)
             total += v
             if not best or v > best["value"]:

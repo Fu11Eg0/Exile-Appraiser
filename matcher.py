@@ -548,6 +548,7 @@ class Matcher:
 
         found = []
         plains = {}                                    # (клетка, размер) -> [(сходство, находка)]
+        sockets = {}                                   # (клетка, размер) -> (маска гнёзд на win, их число)
         for idx, i, j in dict.fromkeys(cands):         # без повторов
             tpl0, mask0 = full[idx], masks[idx]
             h, w = tpl0.shape[:2]
@@ -577,10 +578,30 @@ class Matcher:
                 if best is None or plain > best[0]:
                     best = (plain, dx, dy, tpl, mask)
             plain, dx, dy, tpl, mask = best
+            th, tw = tpl.shape[:2]
+            gkey = (i, j, t.cw, t.ch)
+            n_sock = 0
+            if t.cw * t.ch >= 2:
+                # гнёзда (дырки) закрывают часть картинки: сравниваем ещё раз без них — для всех
+                # вариантов в этой клетке одинаково, так что честно
+                if gkey not in sockets:
+                    sockets[gkey] = self.find_sockets(win, c)
+                smask, n_sock = sockets[gkey]
+                if n_sock:
+                    m2 = mask.copy()
+                    m2[smask[dy:dy + th, dx:dx + tw]] = 0
+                    if np.count_nonzero(m2) > 0.4 * np.count_nonzero(mask):
+                        r2 = cv2.matchTemplate(win[dy:dy + th, dx:dx + tw], tpl, cv2.TM_CCOEFF_NORMED, mask=m2)
+                        plain = max(plain, float(np.nan_to_num(r2).max()))
+                        mask = m2
+            grouped = t.cw * t.ch >= (2 if n_sock else 4)
+            if plain < thr_plain and not grouped:
+                continue
+            tiles = self._tile_score(win[dy:dy + th, dx:dx + tw], tpl, mask)
+            if grouped:
+                plains.setdefault(gkey, []).append((max(plain, tiles), None, n_sock))
             if plain < thr_plain:
                 continue
-            th, tw = tpl.shape[:2]
-            tiles = self._tile_score(win[dy:dy + th, dx:dx + tw], tpl, mask)
             # тонкие картинки (посохи, луки) режутся на слишком мало кусочков — тогда
             # засчитываем полное сравнение по маске, но со строгим порогом
             score = max(tiles, plain if plain >= 0.8 else 0.0)
@@ -589,19 +610,77 @@ class Matcher:
                    "w": w, "h": h, "entry": t.entry, "occluded": True}
             if score >= thr_tiles:
                 found.append(hit)
-            elif t.cw * t.ch >= 4:
-                plains.setdefault((i, j, t.cw, t.ch), []).append((plain, hit))
+            elif grouped:
+                plains[gkey][-1] = (max(plain, tiles), hit, n_sock)
         # Крупный предмет, у которого в игре есть то, чего нет на иконке (гнёзда-дырки, руны),
         # не дотягивает до порога. Но если один вариант явно лучше всех остальных — это он.
+        # Во второе место идут все проверенные варианты, даже совсем непохожие, — иначе отрыв завышен.
         for group in plains.values():
             group.sort(key=lambda g: -g[0])
-            best, hit = group[0]
+            best, hit, n_sock = group[0]
+            if hit is None:
+                continue
             second = group[1][0] if len(group) > 1 else 0.0
             # (красный фон «не хватает трибьюта» тоже немного сбивает цвета — для явного лидера порог ниже)
-            if (best >= 0.72 and best - second >= 0.2) or (best >= 0.68 and best - second >= 0.25):
+            ok = (best >= 0.72 and best - second >= 0.2) or (best >= 0.68 and best - second >= 0.25)
+            # нашли гнёзда: картинка закрыта сильнее, верим явному лидеру и при меньшем сходстве
+            if n_sock and best >= 0.4 and best - second >= 0.2:
+                ok = True
+            if ok:
                 hit["score"] = best
                 found.append(hit)
         return self._nms(found)
+
+    @staticmethod
+    def find_sockets(region, c):
+        """Гнёзда (дырки) на предмете: тёмный круг с металлическим ободком, радиус ~29% клетки.
+        Возвращает маску (True — пиксели гнезда, их не сравниваем) и число гнёзд."""
+        r0 = 15.3 * c / 52.66
+        H, W = region.shape[:2]
+        gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
+        circles = cv2.HoughCircles(cv2.GaussianBlur(gray, (3, 3), 0), cv2.HOUGH_GRADIENT, dp=1,
+                                   minDist=max(4, r0 * 0.5), param1=50, param2=9,
+                                   minRadius=int(r0 * 0.8), maxRadius=int(r0 * 1.2) + 1)
+        mask = np.zeros((H, W), bool)
+        if circles is None:
+            return mask, 0
+        g = gray.astype(np.float32)
+        R = int(r0 * 1.35) + 4
+        yy, xx = np.mgrid[-R:R + 1, -R:R + 1]
+        dist = np.sqrt(xx ** 2 + yy ** 2)
+        ring_id = dist.astype(int).ravel()
+        sector = (((np.arctan2(yy, xx) + np.pi) / (np.pi / 4)).astype(int) % 8).ravel()
+        lo, hi = int(r0 * 0.85), int(r0 * 1.15) + 1
+        found = []
+        for cx0, cy0, _ in circles[0][:40]:
+            best = None
+            for ddx in (-1, 0, 1):
+                for ddy in (-1, 0, 1):
+                    cx, cy = int(round(cx0)) + ddx, int(round(cy0)) + ddy
+                    if cx - R < 0 or cy - R < 0 or cx + R + 1 > W or cy + R + 1 > H:
+                        continue
+                    sub = g[cy - R:cy + R + 1, cx - R:cx + R + 1].ravel()
+                    cnt = np.bincount(ring_id, minlength=2 * R)
+                    prof = np.bincount(ring_id, sub, minlength=2 * R) / np.maximum(cnt, 1)
+                    rr = lo + int(np.argmax(prof[lo:hi]))
+                    ring = prof[rr]
+                    inner = sub[dist.ravel() <= rr * 0.65].mean()
+                    outer = prof[rr + 2:rr + 5].mean()
+                    band = (ring_id >= rr - 1) & (ring_id <= rr + 1)
+                    sec = np.bincount(sector[band], sub[band], minlength=8) / np.maximum(
+                        np.bincount(sector[band], minlength=8), 1)
+                    sc = min(ring - inner, (ring - outer) * 2, sec.min() - inner)
+                    if best is None or sc > best[0]:
+                        best = (sc, cx, cy, rr + 0.5, ring, inner, outer, sec.min())
+            if best is None:
+                continue
+            _, cx, cy, r, ring, inner, outer, smin = best
+            if (ring - inner >= 12 and ring - outer >= 4 and inner <= 32 and smin >= inner + 6
+                    and all((cx - a) ** 2 + (cy - b) ** 2 > (r0 * 1.2) ** 2 for a, b in found)):
+                found.append((cx, cy))
+                Y, X = np.ogrid[:H, :W]
+                mask |= (X - cx) ** 2 + (Y - cy) ** 2 <= (r + 2) ** 2
+        return mask, len(found)
 
     @staticmethod
     def _nms(hits):
