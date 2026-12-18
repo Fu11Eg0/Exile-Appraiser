@@ -122,7 +122,7 @@ class Overlay:
         self.canvas.delete("all")
         rx, ry = region[0] - self.vx, region[1] - self.vy
         for r in results:
-            col = colors[r["tier"]]
+            col = "#CBD2DE" if r.get("silver") else colors[r["tier"]]
             x0, y0 = rx + r["x"], ry + r["y"]
             x1, y1 = x0 + r["w"], y0 + r["h"]
             if r["tier"] == "jackpot":

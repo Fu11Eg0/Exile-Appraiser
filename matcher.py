@@ -631,6 +631,106 @@ class Matcher:
                 found.append(hit)
         return self._nms(found)
 
+    # ---------- отложенные предметы ----------
+    # Отложенный (deferred) предмет игра рисует в ОДНОЙ клетке: вся картинка вещи вписана в квадрат
+    # с сохранением пропорций, обесцвечена, в светлой квадратной рамке и со знаком ритуала в правом
+    # нижнем углу. Узнаём клетку по знаку, а вещь — сравнивая с уменьшенными серыми картинками базы.
+    DEFER_SIGIL_CELL = 52.64          # размер клетки, на которой снят образец знака
+    DEFER_SIGIL_MIN = 0.72            # у обычных клеток знак «находится» не выше ~0.56
+
+    def _sigil(self):
+        if not hasattr(self, "_sigil_img"):
+            from paths import RES_DIR
+            img = cv2.imread(str(RES_DIR / "anchor_deferred.png"))
+            self._sigil_img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img is not None else None
+        return self._sigil_img
+
+    def _defer_thumbs(self, n):
+        """Серые уменьшенные картинки всех вещей базы, вписанные в квадрат n×n (как рисует игра)."""
+        key = int(n)
+        if getattr(self, "_dthumb_key", None) == key:
+            return self._dthumbs
+        out = []
+        for idx, t in enumerate(self.templates):
+            h, w = t.rgba.shape[:2]
+            k = n / max(h, w)
+            tw, th = max(4, int(round(w * k))), max(4, int(round(h * k)))
+            r = cv2.resize(t.rgba, (tw, th), interpolation=cv2.INTER_AREA)
+            a = r[:, :, 3].astype(np.float32) / 255.0
+            g = cv2.cvtColor(r[:, :, :3], cv2.COLOR_BGR2GRAY).astype(np.float32)
+            g = g * a + 18 * (1 - a)                       # тёмный фон клетки
+            mask = (a > 0.25).astype(np.uint8)
+            if mask.sum() < 30:
+                continue
+            out.append((idx, g, mask))
+        self._dthumb_key, self._dthumbs = key, out
+        return out
+
+    def find_deferred(self, screen, grid, hits):
+        """Отложенные предметы. Возвращает (находки как у скана, клетки отложенных вещей без совпадения)."""
+        sig = self._sigil()
+        if sig is None or not grid:
+            return [], []
+        c = grid["cell"]
+        n = int(round(c))
+        k = c / self.DEFER_SIGIL_CELL
+        st = cv2.resize(sig, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+        gray = cv2.cvtColor(screen, cv2.COLOR_BGR2GRAY)
+        H, W = gray.shape
+        taken = [(h["x"], h["y"], h["x"] + h["w"], h["y"] + h["h"]) for h in hits]
+        found, unknown = [], []
+        inset = int(round(c * 0.13))                       # внутри светлой рамки
+        box = n - 2 * inset
+        thumbs = None
+        for j in range(-1, 12):
+            for i in range(-1, 14):
+                x, y = int(round(grid["ox"] + i * c)), int(round(grid["oy"] + j * c))
+                if x < 0 or y < 0 or x + n > W or y + n > H:
+                    continue
+                cx, cy = x + n / 2, y + n / 2
+                if any(a <= cx <= b and t <= cy <= d for a, t, b, d in taken):
+                    continue
+                q = gray[y + int(c * 0.45):y + n + 2, x + int(c * 0.45):x + n + 2]
+                if q.std() < 6 or q.shape[0] < st.shape[0] + 2 or q.shape[1] < st.shape[1] + 2:
+                    continue
+                if float(cv2.matchTemplate(q, st, cv2.TM_CCOEFF_NORMED).max()) < self.DEFER_SIGIL_MIN:
+                    continue
+                # клетка отложенного предмета — какая это вещь?
+                if thumbs is None:
+                    thumbs = self._defer_thumbs(box)
+                cell = gray[y:y + n, x:x + n].astype(np.float32)
+                # знак в углу не сравниваем
+                corner = int(c * 0.5)
+                scores = []
+                for idx, g, mask in thumbs:
+                    th, tw = g.shape
+                    ox0, oy0 = (n - tw) // 2, (n - th) // 2
+                    m = mask.copy()
+                    yy0, xx0 = max(0, corner - oy0), max(0, corner - ox0)
+                    if yy0 < th and xx0 < tw:
+                        m[yy0:, xx0:] = 0
+                    if m.sum() < 30:
+                        continue
+                    pad = 3
+                    a0, b0 = max(0, oy0 - pad), max(0, ox0 - pad)
+                    win = cell[a0:oy0 + th + pad, b0:ox0 + tw + pad]
+                    if win.shape[0] < th or win.shape[1] < tw:
+                        continue
+                    r = cv2.matchTemplate(win, g, cv2.TM_CCOEFF_NORMED, mask=m)
+                    scores.append((float(np.nan_to_num(r, nan=0, posinf=0, neginf=0).max()), idx))
+                scores.sort(reverse=True)
+                best = scores[0] if scores else (0.0, -1)
+                second = scores[1][0] if len(scores) > 1 else 0.0
+                # пороги подобраны на опыте: свои вещи ~0.98, чужие — до 0.9, но тогда без отрыва от второй
+                if best[0] >= 0.8 and best[0] - second >= 0.15:
+                    t = self.templates[best[1]]
+                    found.append({"entry": t.entry, "x": x, "y": y, "w": n, "h": n,
+                                  "score": best[0], "deferred": True})
+                else:
+                    unknown.append({"x": x, "y": y, "w": n, "h": n, "deferred": True})
+                taken.append((x, y, x + n, y + n))
+        return found, unknown
+
     @staticmethod
     def find_sockets(region, c):
         """Гнёзда (дырки) на предмете: тёмный круг с металлическим ободком, радиус ~29% клетки.

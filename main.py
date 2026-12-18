@@ -922,6 +922,7 @@ class App:
             t0 = time.time()
 
             # Размер клеток и их положение — по линиям сетки окна ритуала
+            dunknown = []                          # отложенные вещи без цены
             grid = self._measure_cell(frame, screen_h)
             if grid:
                 cell = grid["cell"]
@@ -959,6 +960,9 @@ class App:
                 if grid:  # предметы под курсором / рамкой выделения
                     hits += self.matcher.find_occluded(frame, grid, hits)
                     hits = self.matcher.refine_small(frame, hits, grid)  # похожие омены / свитки
+                    # отложенные предметы: вся вещь в одной клетке, серая, со знаком ритуала в углу
+                    dfound, dunknown = self.matcher.find_deferred(frame, grid, hits)
+                    hits += dfound
                 if self.cfg.get("read_stacks", True):
                     self._read_stacks(frame, hits, cell)
             if source == "debug":
@@ -968,6 +972,11 @@ class App:
             if grid and hits:
                 self._remember_grid(grid, hits)
             results, total, best = self._price(hits)
+            for u in dunknown:          # отложенная вещь без цены на poe.ninja (например, редкая) — тоже видно
+                results.append({"x": u["x"], "y": u["y"], "w": u["w"], "h": u["h"], "score": 1.0,
+                                "name": tr("Отложенный предмет"), "value": 0.0, "tier": "trash",
+                                "text": tr("отложен"), "trend": None, "lowconf": False, "defer": False,
+                                "mythic": False, "silver": True})
             log.info("[%s] найдено %d предметов за %.2f c", source, len(results), time.time() - t0)
 
             if not results:
@@ -1255,7 +1264,7 @@ class App:
                  "name": e["name"], "value": v, "tier": tier, "text": text,
                  "trend": trend if trend is not None and abs(trend) >= 15 else None,
                  "lowconf": e.get("kind") == "unique" and e.get("listings") is not None and e["listings"] < 5,
-                 "defer": defer, "mythic": mythic}
+                 "defer": defer, "mythic": mythic, "deferred": bool(hit.get("deferred"))}
             results.append(r)
             total += v
             if not best or v > best["value"]:

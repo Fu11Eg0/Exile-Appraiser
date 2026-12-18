@@ -351,6 +351,9 @@ def style_from_cfg(cfg: dict) -> dict:
             "grid": cfg.get("_grid")}
 
 
+SILVER = "#CBD2DE"          # отложенная вещь без цены: заметная, но нейтральная рамка
+
+
 def build_scene(w, h, offset, results, summary, style):
     """offset — где в окне оверлея начинается область ритуала (x, y)."""
     ox, oy = offset
@@ -358,14 +361,14 @@ def build_scene(w, h, offset, results, summary, style):
     colors = style["colors"]
     below = style.get("label_position") == "below"
     for r in results:
-        col = colors[r["tier"]]
+        col = SILVER if r.get("silver") else colors[r["tier"]]
         x0, y0 = ox + r["x"], oy + r["y"]
         x1, y1 = x0 + r["w"], y0 + r["h"]
-        sc.frame(x0, y0, x1, y1, col, r["tier"])
+        sc.frame(x0, y0, x1, y1, col, "mid" if r.get("silver") else r["tier"])
         if r.get("mythic"):
             sc.mythic_frame(x0, y0, x1, y1)
     for r in results:  # ценники поверх всех рамок
-        col = colors[r["tier"]]
+        col = SILVER if r.get("silver") else colors[r["tier"]]
         x0, y0 = ox + r["x"], oy + r["y"]
         x1, y1 = x0 + r["w"], y0 + r["h"]
         size = style.get("label_font_size") or max(10, min(15, int(min(r["w"], 64) / 4.6)))

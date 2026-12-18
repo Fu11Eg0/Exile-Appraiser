@@ -443,4 +443,6 @@ EN = {
     'ОТЛОЖИ': 'DEFER',
     'мало трибьюта': 'not enough tribute',
     'и ещё {n}': 'and {n} more',
+    'Отложенный предмет': 'Deferred item',
+    'отложен': 'deferred',
 }
