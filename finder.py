@@ -151,3 +151,21 @@ def find(screen_bgr, matcher=None):
     log.info("Окно ритуала не найдено (лучшее совпадение %.2f, меток на месте: %d)",
              hyps[0][0] if hyps else 0, best_marks)
     return None
+
+
+def confirm(crop_bgr, gx, gy, s):
+    """Это окно ритуала? Проверяем метки (реролл, замок, череп трибьюта) там, где они должны стоять
+    над сеткой, начало которой (gx, gy) внутри crop_bgr, при масштабе s. У торговца, тайника и других
+    окон с такой же сеткой этих меток нет. Сетка может быть известна с ошибкой на клетку — пробуем
+    соседние положения. Возвращает (да/нет, уточнённые gx, gy)."""
+    f = 0.5
+    gray = cv2.cvtColor(cv2.resize(crop_bgr, None, fx=f, fy=f, interpolation=cv2.INTER_AREA),
+                        cv2.COLOR_BGR2GRAY)
+    tpls = _templates()
+    c = CELL * s
+    for dy in (0, -1, 1):
+        for dx in (0, -1, 1):
+            ok, x, y, _ = _verify(gray, tpls, gx + dx * c, gy + dy * c, s, f)
+            if _accept(ok):
+                return True, x, y
+    return False, gx, gy

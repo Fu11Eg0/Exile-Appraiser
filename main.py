@@ -639,6 +639,65 @@ class App:
             return float(d[mask].mean())
         return float(d.mean())
 
+    def _cell_diff(self, a, b, mask=None):
+        """Насколько изменилась САМАЯ изменившаяся клетка сетки (средняя разница внутри клетки).
+        Раньше брали среднее по всей области — и если после реролла сменились один-два предмета,
+        их изменение «растворялось» в большой неизменной площади, пересканирование не наступало."""
+        import numpy as np
+        geom = getattr(self, "_grid_geom", None)
+        if a is None or b is None or a.shape != b.shape:
+            return 999.0
+        if not geom:
+            return self._diff(a, b, mask)
+        gx, gy, c = geom
+        k = 0.25
+        d = np.abs(a - b).astype(np.float32)
+        m = mask if mask is not None else np.ones(d.shape, bool)
+        H, W = d.shape
+        worst = 0.0
+        for j in range(10):
+            y0, y1 = int((gy + j * c) * k) + 1, int((gy + (j + 1) * c) * k) - 1
+            if y0 < 0 or y1 > H or y1 <= y0:
+                continue
+            for i in range(12):
+                x0, x1 = int((gx + i * c) * k) + 1, int((gx + (i + 1) * c) * k) - 1
+                if x0 < 0 or x1 > W or x1 <= x0:
+                    continue
+                mm = m[y0:y1, x0:x1]
+                if mm.sum() < mm.size * 0.25:       # клетка почти целиком под нашей рамкой/ценником
+                    continue
+                v = float(d[y0:y1, x0:x1][mm].mean())
+                if v > worst:
+                    worst = v
+        return worst
+
+    def _compare_mask(self, shape):
+        """Где сравнивать кадры, чтобы заметить реролл/покупку: только клетки сетки 12×10.
+        Вокруг окна много живого — свечи, переливающаяся полоса под сеткой, кнопка реролла и
+        счётчик трибьюта в шапке: если область выделена с запасом, они не дают картинке «замереть»,
+        и пересканирование после реролла не наступало. Плюс без наших рамок и ценников (см. ниже)."""
+        import numpy as np
+        own = self._own_pixels_mask(shape)
+        geom = getattr(self, "_grid_geom", None)
+        if not geom:
+            return own
+        key = (shape, geom, id(own))
+        if getattr(self, "_cmp_key", None) == key:
+            return self._cmp_mask
+        gx, gy, c = geom
+        k = 0.25
+        H, W = shape
+        m = np.zeros(shape, bool)
+        x0, y0 = max(0, int((gx + 3) * k)), max(0, int((gy + 3) * k))
+        x1, y1 = min(W, int((gx + 12 * c - 3) * k)), min(H, int((gy + 10 * c - 3) * k))
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            return own
+        m[y0:y1, x0:x1] = True
+        if own is not None:
+            m &= own
+        self._cmp_key, self._cmp_mask = key, m
+        return m
+
     def _own_pixels_mask(self, shape):
         """Если оверлей виден на снимках экрана (режим для записи), исключаем из сравнения кадров
         места, где он сам рисует: рамки со свечением и ценники. Иначе пульсация джекпота выглядит
@@ -731,8 +790,13 @@ class App:
                   and not self.overlay.visible):
                 # цены убраны меньше 4 с назад, а сетка окна снова видна: это была огромная подсказка,
                 # а не закрытие окна — находим цены заново без нажатия клавиш
-                if self._measure_cell(frame, screen_h):
+                g = self._measure_cell(frame, screen_h)
+                if g:
                     self._closed_at = 0
+                    self._remember_grid(g)
+                    if not self._is_ritual():                  # закрыли ритуал и открыли торговца
+                        self._window_seen = True
+                        continue
                     self.watching = getattr(self, "_was_watching", False) or mode == "always"
                     self._scan("auto")
                     continue
@@ -740,17 +804,36 @@ class App:
             if not rescan:
                 continue
             small = self._small(frame)
-            mask = self._own_pixels_mask(small.shape)  # где на снимке наши рамки, ценники, свечение
-            stable = self._diff(small, prev, mask) < 2.0   # картинка замерла (анимация реролла закончилась)
+            mask = self._compare_mask(small.shape)     # только клетки сетки, без наших рамок и ценников
+            stable = self._cell_diff(small, prev, mask) < 3.0   # картинка замерла (анимация реролла закончилась)
             prev = small
+            # Страховка: окно явно изменилось, но так и не «замерло» за 1.5 с (что-то всё время
+            # шевелится) — сканируем всё равно, иначе старые цены висят после реролла.
+            changed = self.last_frame is not None and self._cell_diff(small, self.last_frame, mask) >= 8.0
+            if changed and not stable:
+                self._unstable_since = getattr(self, "_unstable_since", 0) or time.time()
+                if time.time() - self._unstable_since >= 1.5:
+                    stable = True
+            else:
+                self._unstable_since = 0
             if mode == "always" and not self.shown_hits:
                 # Режим «Всегда»: окно ритуала только что появилось — сканируем сами, без клавиш
                 g = self._measure_cell(frame, screen_h)
                 if not g:                                 # окна нет — просто играем
                     self._window_seen = self._user_hidden = False
                     self.last_frame = small
+                    self._grid_since = 0
                     continue
-                if not self._window_seen and stable and not self._user_hidden:
+                self._remember_grid(g)
+                # окно только что появилось: ждём, пока замрёт, но не дольше 1.5 с
+                self._grid_since = getattr(self, "_grid_since", 0) or time.time()
+                settled = stable or time.time() - self._grid_since >= 1.5
+                if not self._window_seen and settled and not self._user_hidden:
+                    # сетка есть, но чья? торговец и тайник выглядят так же — проверяем метки ритуала
+                    if not self._is_ritual():
+                        self._window_seen = True               # это не ритуал — пока окно открыто, не трогаем
+                        self.last_frame = small
+                        continue
                     self._window_seen = True
                     self.need_baseline = False
                     self._scan("auto")
@@ -760,8 +843,8 @@ class App:
             if self.need_baseline:                    # запоминаем кадр, ничего не сканируя
                 self.last_frame, self.need_baseline = small, False
                 continue
-            if self._diff(small, self.last_frame, mask) < 3.0:
-                continue                               # ничего не поменялось с прошлого скана
+            if self._cell_diff(small, self.last_frame, mask) < 8.0:
+                continue                               # ни одна клетка не поменялась с прошлого скана
             if not self.shown_hits:
                 # окно ритуала закрыто (сетки не видно) — тяжёлый скан не запускаем, просто играем
                 if not self._measure_cell(frame, screen_h):
@@ -977,6 +1060,37 @@ class App:
         gy = edge(grid["oy"], region[3], 10, [h["y"] for h in hits], [h["y"] + h["h"] for h in hits])
         self._grid_geom = (round(gx, 1), round(gy, 1), round(c, 2))
 
+    def _is_ritual(self):
+        """Окно с сеткой — точно окно ритуала, а не торговец («Buy or Sell»), тайник и т.п. с такой же
+        сеткой? Снимаем полоску экрана над сеткой и ищем там метки ритуала (реролл, замок, череп)."""
+        import mss
+        import numpy as np
+        import finder
+        geom, region = getattr(self, "_grid_geom", None), self.cfg.get("region")
+        if not geom or not region:
+            return False
+        gx, gy, c = geom
+        s = c / finder.CELL
+        ax, ay = region[0] + gx, region[1] + gy               # левый верх сетки на экране
+        # шапка окна: метки ~1.5 клетки над сеткой; снимаем с запасом в клетку во все стороны,
+        # чтобы найти их, даже если сетка известна со сдвигом на клетку
+        left, top = int(ax - 2 * c), int(ay - 4.2 * c)
+        w, h = int(16 * c), int(5.6 * c)
+        try:
+            with mss.mss() as sct:
+                mon = sct.monitors[0]
+                left, top = max(mon["left"], left), max(mon["top"], top)
+                shot = np.array(sct.grab({"left": left, "top": top, "width": w, "height": h}))[:, :, :3]
+        except Exception:
+            log.exception("Не удалось снять шапку окна")
+            return True                                        # не мешаем работать, если снимок не вышел
+        ok, x, y = finder.confirm(np.ascontiguousarray(shot), ax - left, ay - top, s)
+        if ok:   # метки показали, что сетка сдвинута на клетку (область с запасом) — поправляем на целые клетки
+            sx, sy = round((x + left - ax) / c), round((y + top - ay) / c)
+            if sx or sy:
+                self._grid_geom = (round(gx + sx * c, 1), round(gy + sy * c, 1), c)
+        return ok
+
     def _cfg_with_grid(self):
         cfg = dict(self.cfg)
         cfg["_grid"] = getattr(self, "_grid_geom", None)
@@ -1024,15 +1138,68 @@ class App:
         log.info("Отладка сохранена: debug/%s_*", stamp)
 
     def _items_removed(self, frame, new):
-        """Пропавший предмет купили (его клетки стали пустыми), а не закрыли подсказкой."""
+        """Пропавший предмет купили (на его месте теперь пустые клетки), а не закрыли подсказкой.
+        Раньше считали «тёмное место = пусто», но подсказка игры тоже тёмная — и цены пропадали,
+        стоило навести мышь. Теперь клетки на месте предмета сравниваем с пустой клеткой этого же окна."""
+        empty = self._empty_cell(frame)
         for o in self.shown_hits:
             if any(n["name"] == o["name"] and abs(n["x"] - o["x"]) < o["w"] / 2
                    and abs(n["y"] - o["y"]) < o["h"] / 2 for n in new):
                 continue
-            area = frame[o["y"] + 6:o["y"] + o["h"] - 6, o["x"] + 6:o["x"] + o["w"] - 6]
-            if area.size and float(area.mean()) < 8:
+            if empty is None:
+                area = frame[o["y"] + 6:o["y"] + o["h"] - 6, o["x"] + 6:o["x"] + o["w"] - 6]
+                if area.size and float(area.mean()) < 8:
+                    return True
+                continue
+            if self._looks_empty(frame, o, empty):
                 return True
         return False
+
+    def _empty_cell(self, frame):
+        """Как выглядит пустая клетка в этом окне: медиана по всем клеткам сетки
+        (пустых почти всегда большинство)."""
+        import cv2
+        import numpy as np
+        geom = getattr(self, "_grid_geom", None)
+        if not geom:
+            return None
+        gx, gy, c = geom
+        n = int(round(c))
+        tiles = []
+        for j in range(10):
+            for i in range(12):
+                x, y = int(round(gx + i * c)), int(round(gy + j * c))
+                t = frame[y:y + n, x:x + n]
+                if t.shape[:2] == (n, n):
+                    tiles.append(cv2.cvtColor(t, cv2.COLOR_BGR2GRAY))
+        if len(tiles) < 40:
+            return None
+        return np.median(np.stack(tiles), 0).astype(np.float32)
+
+    def _looks_empty(self, frame, o, empty):
+        """Все клетки на месте предмета похожи на пустую клетку."""
+        import cv2
+        import numpy as np
+        gx, gy, c = self._grid_geom
+        n = empty.shape[0]
+        i0, j0 = round((o["x"] - gx) / c), round((o["y"] - gy) / c)
+        cw, ch = max(1, round(o["w"] / c)), max(1, round(o["h"] / c))
+        e = empty.ravel() - empty.mean()
+        for j in range(j0, j0 + ch):
+            for i in range(i0, i0 + cw):
+                x, y = int(round(gx + i * c)), int(round(gy + j * c))
+                t = frame[y:y + n, x:x + n]
+                if t.shape[:2] != (n, n):
+                    return False
+                g = cv2.cvtColor(t, cv2.COLOR_BGR2GRAY).astype(np.float32)
+                v = g.ravel() - g.mean()
+                corr = float(v @ e / (np.linalg.norm(v) * np.linalg.norm(e) + 1e-6))
+                diff = float(np.abs(g - empty).mean())
+                # почти точное совпадение — пусто; при небольшой разнице нужен ещё и тот же узор клетки
+                # (у ровных тёмных клеток узор слабый, и корреляция по нему ненадёжна)
+                if not (diff <= 6 or (diff <= 10 and corr >= 0.5)):
+                    return False
+        return True
 
     @staticmethod
     def _is_subset(new, old):
