@@ -306,11 +306,25 @@ class App:
         threading.Thread(target=work, daemon=True).start()
 
     def install_update(self, info):
-        if FROZEN:  # версия-.exe обновляется новым установщиком со страницы релиза
-            import webbrowser
-            webbrowser.open(f"https://github.com/{self.cfg.get('update_repo')}/releases/latest")
-            self.q.put(("update", None, tr("Открыл страницу релиза — скачай и запусти новый установщик "
-                                        "(настройки сохранятся)"), True))
+        if FROZEN:  # версия-.exe: подписанный установщик ставится тихо, программа перезапустится сама
+            if not (info.get("setup_url") and info.get("setup_sig_url")):
+                import webbrowser
+                webbrowser.open(info.get("page") or f"https://github.com/{self.cfg.get('update_repo')}/releases/latest")
+                self.q.put(("update", None, tr("У этого релиза ещё нет подписанного установщика — открыл "
+                                               "страницу релиза: можно скачать и запустить установщик вручную "
+                                               "(настройки сохранятся)"), True))
+                return
+
+            def work_setup():
+                import updater
+                try:
+                    self.q.put(("update", None, tr("Скачиваю и проверяю подпись установщика…"), True))
+                    updater.install_setup(info)
+                    self.q.put(("quit_for_update",))
+                except Exception as e:
+                    log.error("Обновление не установлено: %s", e)
+                    self.q.put(("update", None, tr("Обновление не установлено: {e}").format(e=e), True))
+            threading.Thread(target=work_setup, daemon=True).start()
             return
 
         def work():
@@ -554,6 +568,11 @@ class App:
                               notes[0][:90] if notes else tr("Открой панель, чтобы обновиться."),
                               button=tr("Открыть"), on_click=lambda: self.dashboard.show("service"))
                     self.dashboard.refresh_indicators()
+                elif kind == "quit_for_update":          # установщик сам заменит файлы и запустит программу
+                    log.info("Закрываюсь для установки обновления")
+                    self.tray.stop()
+                    self.root.destroy()
+                    return
                 elif kind == "restart_after_update":
                     import updater
                     log.info("Перезапуск после обновления")

@@ -386,4 +386,6 @@ EN = {
     'нет цены': 'no price',
     'Окно рецептов вижу, но распознавание текста Windows недоступно': 'I see the recipe window, but Windows text recognition is unavailable',
     'Экспедиция: цены справа от рецептов в окне Runeshape Combinations (в режиме «Всегда» — сами, иначе по клавише цен)': 'Expedition: prices next to recipes in the Runeshape Combinations window (automatic in “Always” mode, otherwise on the price key)',
+    'У этого релиза ещё нет подписанного установщика — открыл страницу релиза: можно скачать и запустить установщик вручную (настройки сохранятся)': 'This release has no signed installer yet — opened the release page: you can download and run the installer manually (settings are kept)',
+    'Скачиваю и проверяю подпись установщика…': 'Downloading the installer and checking its signature…',
 }

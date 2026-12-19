@@ -9,6 +9,10 @@
 - Из архива берутся только файлы программы: никаких путей наружу (zip-slip), никаких .exe/.dll,
   config.json, кэш, лог и отладка пользователя не трогаются.
 - Перед заменой старые файлы копируются в backup/<версия>/ — можно откатиться.
+
+Версия-.exe (установщик) обновляется так же надёжно: установщик собирает GitHub, автор скачивает его
+и подписывает тем же ключом (release_3_sign_setup.bat). Программа ставит новый установщик тихо,
+только если его подпись совпала. Нет подписи — открывает страницу релиза, ничего не запуская.
 """
 import base64
 import io
@@ -33,6 +37,8 @@ ASSET = "poe2_ritual_pricer.zip"
 ALLOWED_HOSTS = {"api.github.com", "github.com", "objects.githubusercontent.com",
                  "release-assets.githubusercontent.com", "codeload.github.com"}
 MAX_SIZE = 50 * 1024 * 1024
+MAX_SETUP = 400 * 1024 * 1024      # установщик со всеми библиотеками заметно больше архива
+SETUP_RE = re.compile(r"^PoE2RitualPricer-Setup-[\d.]+\.exe$")
 # Какие файлы можно заменить обновлением (всё остальное в архиве игнорируется)
 ALLOWED_FILES = re.compile(r"^[\w\-]+\.(py|bat|md|txt|png)$|^VERSION$|^update_key\.pub$|^LICENSE$")
 NEVER_TOUCH = {"config.json", "app.log", "selftest_report.txt"}
@@ -56,7 +62,7 @@ def _vtuple(v: str):
     return tuple(int(n) for n in nums[:3]) + (0,) * (3 - len(nums[:3]))
 
 
-def _get(url: str, stream=False):
+def _get(url: str, stream=False, limit=MAX_SIZE):
     host = urlparse(url).hostname or ""
     if urlparse(url).scheme != "https" or host not in ALLOWED_HOSTS:
         raise UpdateError(f"Запрещённый адрес загрузки: {host}")
@@ -68,7 +74,7 @@ def _get(url: str, stream=False):
     data = io.BytesIO()
     for chunk in r.iter_content(65536):
         data.write(chunk)
-        if data.tell() > MAX_SIZE:
+        if data.tell() > limit:
             raise UpdateError("Файл обновления слишком большой")
     return data.getvalue()
 
@@ -83,11 +89,37 @@ def check(repo: str) -> dict | None:
     if _vtuple(tag) <= _vtuple(local_version()):
         return None
     assets = {a["name"]: a["browser_download_url"] for a in info.get("assets", [])}
-    if ASSET not in assets or ASSET + ".sig" not in assets:
+    if not FROZEN and (ASSET not in assets or ASSET + ".sig" not in assets):
         raise UpdateError(f"В релизе {tag} нет {ASSET} и его подписи {ASSET}.sig")
     version = ".".join(str(n) for n in _vtuple(tag))  # только цифры и точки, без мусора из тега
+    setup = next((n for n in assets if SETUP_RE.match(n)), None)
     return {"version": version, "notes": (info.get("body") or "").strip()[:2000],
-            "zip_url": assets[ASSET], "sig_url": assets[ASSET + ".sig"]}
+            "zip_url": assets.get(ASSET), "sig_url": assets.get(ASSET + ".sig"),
+            "setup_url": assets.get(setup) if setup else None,
+            "setup_sig_url": assets.get(setup + ".sig") if setup else None,
+            "page": info.get("html_url") or f"https://github.com/{repo}/releases/latest"}
+
+
+def install_setup(info: dict) -> Path:
+    """Версия-.exe: скачивает установщик и его подпись, проверяет подпись и запускает тихую установку.
+    Возвращает путь к установщику. Программа после этого должна закрыться — установщик заменит файлы
+    и сам запустит её снова."""
+    import os
+    import tempfile
+    if not info.get("setup_url") or not info.get("setup_sig_url"):
+        raise UpdateError("К релизу ещё не прикреплён подписанный установщик")
+    data = _get(info["setup_url"], limit=MAX_SETUP)
+    sig = _get(info["setup_sig_url"])
+    verify(data, sig)                        # не совпала — исключение, ничего не запускаем
+    path = Path(tempfile.gettempdir()) / f"PoE2RitualPricer-Setup-{info['version']}.exe"
+    path.write_bytes(data)
+    if path.read_bytes() != data:            # файл на диске подменили между записью и запуском
+        raise UpdateError("Файл установщика изменился после проверки")
+    flags = 0x00000008 | 0x00000200 if sys.platform == "win32" else 0   # DETACHED_PROCESS | NEW_PROCESS_GROUP
+    subprocess.Popen([str(path), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/SP-"],
+                     creationflags=flags, close_fds=True, cwd=os.path.dirname(path))
+    log.info("Запущена тихая установка версии %s", info["version"])
+    return path
 
 
 def verify(data: bytes, sig: bytes, key_path: Path = RES_DIR / "update_key.pub"):
