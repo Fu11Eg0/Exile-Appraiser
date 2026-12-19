@@ -9,6 +9,7 @@ import time
 from ctypes import wintypes
 
 import numpy as np
+from PIL import Image
 
 import render
 
@@ -135,9 +136,33 @@ class LayeredOverlay:
             gdi32.DeleteDC(mem_dc)
             user32.ReleaseDC(None, screen_dc)
 
-    def _start(self, scene, x, y, seconds):
+    def _frame(self, t, fade=1.0):
+        """Кадр сцены; при прокрутке списка Экспедиции — сдвинутый на dy и обрезанный по списку."""
+        img = self._scene.frame_at(t, fade)
+        dy = int(round(getattr(self, "_dy", 0)))
+        if not dy or not getattr(self, "_clip", None):
+            return img
+        c0, c1 = self._clip
+        out = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        src = img.crop((0, max(0, c0 - dy), img.width, max(0, min(img.height, c1 - dy))))
+        out.paste(src, (0, max(c0, c0 + dy) if dy > 0 else c0))
+        return out
+
+    def scroll(self, dy):
+        """Список рецептов прокрутили на dy пикселей (от того места, где ценники были построены)."""
+        if not self.visible or not self._scene or not getattr(self, "_clip", None):
+            return
+        if abs(dy) >= self._clip[1] - self._clip[0]:
+            self.hide()
+            return
+        if int(round(dy)) != int(round(getattr(self, "_dy", 0))):
+            self._dy = dy
+            self._blit(self._frame(time.time() - self._t0), *self._pos)
+
+    def _start(self, scene, x, y, seconds, clip=None):
         self._stop_anim()
         self._scene, self._pos = scene, (x, y)
+        self._clip, self._dy = clip, 0
         self._t0 = time.time()
         self._blit(scene.frame_at(0, fade=0.0), x, y)
         user32.SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, 0x0001 | 0x0002 | SWP_FLAGS)
@@ -153,7 +178,7 @@ class LayeredOverlay:
         t = time.time() - self._t0
         fade = min(1.0, t / 0.18)                               # плавное появление
         if fade < 1.0 or self._scene.has_pulse:
-            self._blit(self._scene.frame_at(t, fade), *self._pos)
+            self._blit(self._frame(t, fade), *self._pos)
             self._job = self.root.after(45, self._tick)
 
     def _stop_anim(self):
@@ -182,7 +207,8 @@ class LayeredOverlay:
         BOT = M + (int(34 * k) if summary else 0)   # снизу ещё место под плашку сводки
         W, H = w + 2 * M, h + BOT + TOP
         scene = render.build_scene(W, H, (M, TOP), results, summary, style)
-        self._start(scene, x - M, y - TOP, seconds)
+        clip = (TOP, TOP + h) if cfg.get("_scroll_clip") else None   # Экспедиция: ценники едут со списком
+        self._start(scene, x - M, y - TOP, seconds, clip)
 
     def message(self, region, text, color="#FFFFFF", seconds=4):
         x, y = (region[0], region[1]) if region else (40, 80)

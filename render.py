@@ -123,9 +123,9 @@ class Scene:
         pad = max(5, int(size * 0.55))
         ph = asc + desc + 4
         pw = tw + ew + pad * 2
-        x0 = int(cx) if anchor == "left" else int(cx - pw / 2)
+        x0 = int(cx) if anchor == "left" else int(cx - pw) if anchor == "right" else int(cx - pw / 2)
         x0 = max(2, min(x0, int(self.w - pw - 2)))        # ценник у края экрана не обрезается
-        y0 = int(y - ph) if anchor == "bottom" else int(y - ph / 2) if anchor == "left" else int(y)
+        y0 = int(y - ph) if anchor == "bottom" else int(y - ph / 2) if anchor in ("left", "right") else int(y)
         y0 = max(2, min(y0, self.h - ph - 2))
         bg_a = int(255 * self.style.get("label_alpha", 0.82))
         # тень
@@ -156,6 +156,27 @@ class Scene:
             d.text((x0 + pad + tw + 4, y0 + 2 + (size - max(8, size - 2)) // 2 + 1), extra,
                    font=font(max(8, size - 2)), fill=hex_rgb(extra_color or "#9aa0aa") + (255,))
         return x0, y0, x0 + pw, y0 + ph
+
+    def pill_width(self, text, size):
+        """Ширина «таблетки» pill() с этим текстом — чтобы понять, влезет ли она в строку."""
+        f = font(size)
+        icon = text[:1] in ("★", "⏳")
+        t = text[1:].lstrip() if icon else text
+        return f.getlength(t) + (int(size * 0.95) + 4 if icon else 0) + max(5, int(size * 0.55)) * 2
+
+    def quiet(self, xr, y, text, size):
+        """Приглушённая подпись прямо на пергаменте окна (дешёвое, «нет цены», случайный уник):
+        тёмные чернила без плашки, прижата правым краем к xr, y — середина строки."""
+        f = font(size)
+        tw = f.getlength(text)
+        _, bt, _, bb = f.getbbox(text)                    # центр самих букв, а не строки шрифта
+        d = ImageDraw.Draw(self.base)
+        x0, y0 = int(xr - tw), int(y - (bt + bb) / 2)
+        d.text((x0, y0), text, font=f, fill=(58, 46, 30, 215))
+        return x0
+
+    def quiet_width(self, text, size):
+        return font(size).getlength(text)
 
     def mythic_frame(self, x0, y0, x1, y1):
         """Мифик (по умолчанию от 50 div): поверх золотой рамки — радужное кольцо, которое переливается,
@@ -355,6 +376,39 @@ def style_from_cfg(cfg: dict) -> dict:
 SILVER = "#CBD2DE"          # отложенная вещь без цены: заметная, но нейтральная рамка
 
 
+def _badge(sc, r, ox, oy, col, style):
+    """Ценник Экспедиции. Если есть «xmin» — ставим его в строку слева от текста награды
+    (между значками рун и текстом), правым краем к r['x']; не влез — короткий текст;
+    совсем нет места — справа от окна (r['alt_x']), как раньше."""
+    size = max(8, round((style.get("label_font_size") or 13) * style.get("scale", 1.0)))
+    y = oy + r["y"]
+    pill_col = "#8A8F99" if r.get("noprice") else col
+    if "xmin" in r:
+        xr, xmin = ox + r["x"], ox + r["xmin"]
+        small = max(8, size - 2)
+        for text, fs in ((r["text"], size), (r["text"], small), (r.get("short"), size), (r.get("short"), small)):
+            if not text:
+                continue
+            if r.get("quiet"):
+                qs = max(8, fs - 1)
+                if xr - sc.quiet_width(text, qs) >= xmin:
+                    sc.quiet(xr, y, text, qs)
+                    return
+            elif xr - sc.pill_width(text, fs) >= xmin:
+                x0, y0, x1, y1 = sc.pill(xr, y, text, pill_col, fs, anchor="right")
+                if r.get("mythic"):
+                    sc.mythic_frame(x0 - 2, y0 - 2, x1 + 2, y1 + 2)
+                return
+        if r.get("quiet"):
+            return                       # дешёвое / без цены и места нет — просто не шумим
+        cx = ox + r.get("alt_x", r["x"])
+    else:
+        cx = ox + r["x"]
+    x0, y0, x1, y1 = sc.pill(cx, y, r["text"], pill_col, size, anchor="left")
+    if r.get("mythic"):
+        sc.mythic_frame(x0 - 2, y0 - 2, x1 + 2, y1 + 2)
+
+
 def build_scene(w, h, offset, results, summary, style):
     """offset — где в окне оверлея начинается область ритуала (x, y)."""
     ox, oy = offset
@@ -362,7 +416,10 @@ def build_scene(w, h, offset, results, summary, style):
     colors = style["colors"]
     below = style.get("label_position") == "below"
     for r in results:
-        if r.get("badge"):                 # ценник у строки (Экспедиция) — без рамки
+        if r.get("badge"):                 # ценник у строки (Экспедиция): рамка только у лучшего рецепта
+            if r.get("box"):
+                bx0, by0, bx1, by1 = r["box"]
+                sc.frame(ox + bx0, oy + by0, ox + bx1, oy + by1, colors[r["tier"]], r["tier"])
             continue
         col = SILVER if r.get("silver") else colors[r["tier"]]
         x0, y0 = ox + r["x"], oy + r["y"]
@@ -373,11 +430,7 @@ def build_scene(w, h, offset, results, summary, style):
     for r in results:  # ценники поверх всех рамок
         col = SILVER if r.get("silver") else colors[r["tier"]]
         if r.get("badge"):
-            size = max(8, round((style.get("label_font_size") or 13) * style.get("scale", 1.0)))
-            sc.pill(ox + r["x"], oy + r["y"], r["text"], "#8A8F99" if r.get("noprice") else col, size,
-                    anchor="left")
-            if r.get("mythic"):
-                sc.mythic_frame(ox + r["x"] - 4, oy + r["y"] - 12, ox + r["x"] + 90, oy + r["y"] + 12)
+            _badge(sc, r, ox, oy, col, style)
             continue
         x0, y0 = ox + r["x"], oy + r["y"]
         x1, y1 = x0 + r["w"], y0 + r["h"]

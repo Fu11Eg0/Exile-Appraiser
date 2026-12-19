@@ -79,6 +79,11 @@ class Overlay:
         except Exception:
             pass
 
+    def scroll(self, dy):
+        """Запасной оверлей не умеет сдвигать ценники — при прокрутке списка просто прячем их."""
+        if dy and self.visible:
+            self.hide()
+
     def hide(self):
         if self._hide_job:
             self.root.after_cancel(self._hide_job)

@@ -177,6 +177,9 @@ def parse_line(text, index):
     t = norm(text)
     if not t:
         return None
+    # распознавание путает «1x» с «lx», «ix», «Ix», «1 x»: чиним количество перед разбором
+    t = re.sub(r"(?<![a-z0-9])([0-9lio]{1,3})\s?x(?= [a-z])",
+               lambda m: m.group(1).translate(str.maketrans("lio", "110")) + "x", t)
     words = t.split()
     # «Nx Название» — ищем количество ближе к концу строки (слева может быть мусор от значков)
     m = None
@@ -203,6 +206,9 @@ def parse_line(text, index):
     entry, score = _tail_lookup(t, index)
     if entry:
         return {"kind": "item", "name": entry["name"], "count": 1, "entry": entry, "score": score}
+    al = re.search(r"([a-z]+ all[o0]y)$", t)       # сплавы есть в наградах, но не на poe.ninja: «нет цены»
+    if al:
+        return {"kind": "unknown", "name": al.group(1).title(), "count": 1, "entry": None, "score": 0.5}
     return None                                  # непонятная строка без «Nx» — не награда (обрывки, чат)
 
 
@@ -299,3 +305,185 @@ def read_rewards(screen_bgr, panel, index, ocr=None):
             continue
         merged.append(r)
     return merged
+
+
+# ---------- «Unique Ring», «Very Rare Unique Item»: самый дорогой уник категории и прикидка шанса ----------
+# слово из награды → папка иконки уника на сервере GGG (2DItems/<папка>/…)
+SLOT_WORDS = [
+    ("body armour", {"BodyArmours"}), ("helmet", {"Helmets"}), ("gloves", {"Gloves"}), ("boots", {"Boots"}),
+    ("ring", {"Rings"}), ("amulet", {"Amulets"}), ("belt", {"Belts"}), ("shield", {"Shields"}),
+    ("buckler", {"Shields"}), ("focus", {"Foci"}), ("quiver", {"Quivers"}), ("crossbow", {"Crossbows"}),
+    ("bow", {"Bows"}), ("quarterstaff", {"WarStaves"}), ("staff", {"Staves"}), ("wand", {"Wands"}),
+    ("sceptre", {"Scepters"}), ("scepter", {"Scepters"}), ("spear", {"OneHandSpears"}),
+    ("two hand mace", {"TwoHandMaces"}), ("one hand mace", {"OneHandMaces"}), ("mace", {"OneHandMaces", "TwoHandMaces"}),
+    ("two hand sword", {"TwoHandSwords"}), ("one hand sword", {"OneHandSwords"}),
+    ("sword", {"OneHandSwords", "TwoHandSwords"}), ("dagger", {"Daggers"}), ("jewel", {"Jewels"}),
+    ("charm", {"Charms"}), ("flask", {"Flasks"}), ("talisman", {"Talismans"}),
+    ("armour", {"BodyArmours", "Helmets", "Gloves", "Boots", "Shields"}),
+    ("weapon", {"Bows", "Crossbows", "Staves", "WarStaves", "Wands", "Scepters", "OneHandSpears", "OneHandMaces",
+                "TwoHandMaces", "OneHandSwords", "TwoHandSwords", "Daggers", "Quivers", "Foci", "Talismans"}),
+    ("jewellery", {"Rings", "Amulets", "Belts"}), ("jewelry", {"Rings", "Amulets", "Belts"}),
+]
+# уники, которые выпадают только из определённых боссов/механик — из случайной награды не падают
+DROP_RESTRICTED = {"kalandra's touch", "temporalis", "sandstorm visage", "sekhema's resolve"}
+CHANCE_MIN_LISTINGS = 150      # меньше объявлений в категории — шанс не считаем (будет «rare»)
+
+
+def icon_slot(icon):
+    """Категория уника по пути его иконки: …/2DItems/Belts/Uniques/Headhunter → Belts,
+    …/Weapons/TwoHandWeapons/Bows/… → Bows."""
+    import base64
+    import json
+    m = re.search(r"/image/([^/]+)/", icon or "")
+    if not m:
+        return None
+    raw = m.group(1)
+    try:
+        f = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))[2]["f"].split("/")
+    except Exception:
+        return None
+    if len(f) < 3:
+        return None
+    return f[3] if f[1] == "Weapons" and len(f) > 3 else f[2] if f[1] in ("Armours", "Offhand") else f[1]
+
+
+def generic_slots(name):
+    """«Unique Ring» → {'Rings'}; «Very Rare Unique Item» → None (любой уник)."""
+    t = norm(name)
+    t = re.sub(r"^.*?u?n[il1]q?u?e\s*", "", t)
+    for word, slots in SLOT_WORDS:
+        if re.search(rf"\b{word}s?\b", t):
+            return slots
+    if re.search(r"\bit[e3]m", t):               # «Rare Unique Item» — любой уник
+        return None
+    words = dict(SLOT_WORDS)                      # ошибки распознавания: «Quartersaff» → quarterstaff
+    for k in range(min(3, len(t.split())), 0, -1):
+        m = difflib.get_close_matches(" ".join(t.split()[-k:]), list(words), n=1, cutoff=0.75)
+        if m:
+            return words[m[0]]
+    return set()                                  # не поняли категорию — цену не показываем
+
+
+def generic_best(name, entries):
+    """Самый дорогой уник, который может выпасть из такой награды, и прикидка шанса по рынку:
+    его доля среди всех выставленных на продажу уников той же категории (по poe.ninja).
+    Это оценка, а не настоящий шанс: точных весов выпадения GGG не публикует.
+    → {'name', 'value', 'chance' (0…1 или None, если объявлений слишком мало)} или None."""
+    slots = generic_slots(name)
+    pool = [e for e in entries if e.get("kind") == "unique" and (e.get("value") or 0) > 0
+            and norm(e.get("name", "")) not in DROP_RESTRICTED and "MirrorRing" not in (e.get("icon") or "")
+            and ((e.get("slot") or icon_slot(e.get("icon"))) in slots if slots is not None
+                 else (e.get("slot") or icon_slot(e.get("icon"))) not in ("Relics", "Currency"))]  # реликвии и таблички — не из экспедиции
+    if not pool:
+        return None
+    total = sum(e.get("listings") or 0 for e in pool)
+    solid = [e for e in pool if (e.get("listings") or 0) >= 3] or pool   # одиночный лот с безумной ценой — не в счёт
+    best = max(solid, key=lambda e: e["value"])
+    n = best.get("listings") or 0
+    chance = n / total if total >= CHANCE_MIN_LISTINGS and n else None
+    return {"name": best["name"], "value": best["value"], "chance": chance}
+
+
+def odds_text(chance):
+    """0.023 → «≈2.3%», 0.0031 → «≈0.31%», 0.00003 → «≈1 in 32k», None → «rare»."""
+    if not chance:
+        return "rare"
+    if chance >= 0.01:
+        return f"≈{chance * 100:.1f}%"
+    if chance >= 0.001:
+        return f"≈{chance * 100:.2f}%"
+    n = 1 / chance
+    return f"≈1 in {n / 1000:.0f}k" if n >= 10000 else f"≈1 in {n:,.0f}".replace(",", " ")
+
+
+def row_space(screen_bgr, panel, r):
+    """Где в строке награды начинается текст и сколько слева свободного пергамента:
+    (x начала текста, x начала свободного места) на экране. Свободное место — между значками рун
+    (если они в этой же строке) и текстом; туда ставится ценник."""
+    s = panel["s"]
+    left = int(panel["hx"] - 148 * s)                  # левый край полосы с текстом
+    x1, cy, hh = int(r["x1"] + 2), r["y"], 8 * s          # узкая полоса по высоте букв: без рамок строки
+    y0, y1 = int(cy - hh), int(cy + hh + 1)
+    if x1 - left < 20 or y1 - y0 < 4:
+        return x1, left
+    g = cv2.cvtColor(screen_bgr[max(0, y0):y1, max(0, left):x1], cv2.COLOR_BGR2GRAY)
+    k = max(5, int(17 * s)) | 1
+    paper = cv2.dilate(g, np.ones((1, k), np.uint8))       # местный фон: пергамент темнеет к краям окна
+    cols = ((paper.astype(np.int16) - g) > 45).mean(0) > 0.05   # в этом столбце есть тёмные штрихи
+    gap_word, gap_free = int(13 * s), int(18 * s)
+    i, last, run = len(cols) - 1, len(cols) - 1, 0
+    while i >= 0:                                         # идём влево по словам, пока не будет широкой паузы
+        if cols[i]:
+            last, run = i, 0
+        else:
+            run += 1
+            if run > gap_word:
+                break
+        i -= 1
+    text_x0 = left + last
+    j = last - 1
+    while j >= 0 and not cols[j]:                         # пустой пергамент до значков рун
+        j -= 1
+    free_x0 = left + j + 1 if j >= 0 else left
+    if text_x0 - free_x0 < gap_free:                      # почти вплотную — места нет
+        free_x0 = text_x0
+    return text_x0, free_x0
+
+
+def text_center_y(screen_bgr, panel, r):
+    """Точная середина букв награды по вертикали (у распознавания рамка строки бывает со сдвигом)."""
+    s = panel["s"]
+    x0, x1 = int(r.get("tx", r["x1"] - 80 * s)), int(r["x1"] + 2)
+    y0, y1 = int(r["y"] - 15 * s), int(r["y"] + 15 * s)
+    if x1 - x0 < 10 or y0 < 0:
+        return r["y"]
+    g = cv2.cvtColor(screen_bgr[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+    k = max(5, int(17 * s)) | 1
+    paper = cv2.dilate(g, np.ones((1, k), np.uint8))
+    rows = ((paper.astype(np.int16) - g) > 45).mean(1)
+    on = np.where(rows > 0.06)[0]
+    if len(on) < 3:
+        return r["y"]
+    return y0 + (on[0] + on[-1]) / 2
+
+
+# ---------- прокрутка списка: ценники едут вместе со строками ----------
+class ScrollTracker:
+    """Насколько сдвинулся список между двумя кадрами. Скорость прокрутки не важна: сдвиг ищется
+    в широком окне (до трети высоты списка за кадр). Если совпадение ненадёжное — step() вернёт None,
+    и ценники нужно спрятать до остановки списка (лучше без цены, чем с чужой ценой)."""
+    F = 0.5                                       # кадр уменьшаем вдвое — быстрее и устойчивее к шуму
+
+    def __init__(self):
+        self.prev = None
+        self.v = 0.0                              # последняя скорость — подсказка при похожих строках
+
+    def reset(self):
+        self.prev, self.v = None, 0.0
+
+    def step(self, bgr):
+        g = cv2.cvtColor(cv2.resize(bgr, None, fx=self.F, fy=self.F, interpolation=cv2.INTER_AREA),
+                         cv2.COLOR_BGR2GRAY).astype(np.float32)
+        prev, self.prev = self.prev, g
+        if prev is None or prev.shape != g.shape:
+            return 0.0
+        if float(np.abs(g - prev).mean()) < 1.5:  # ничего не двигалось
+            self.v = 0.0
+            return 0.0
+        h = g.shape[0]
+        m = h // 3
+        res = cv2.matchTemplate(g, prev[m:h - m], cv2.TM_CCOEFF_NORMED)[:, 0]
+        best = int(np.argmax(res))
+        bv = float(res[best])
+        if bv < 0.6:
+            return None
+        # похожие строки дают несколько пиков: среди почти равных берём ближайший к прошлой скорости
+        cand = [i for i in range(len(res)) if res[i] >= bv - 0.03 and
+                (i == 0 or res[i] >= res[i - 1]) and (i == len(res) - 1 or res[i] >= res[i + 1])]
+        pred = m + self.v * self.F
+        best = min(cand, key=lambda i: abs(i - pred)) if len(cand) > 1 else best
+        if len(cand) > 1 and abs(cand[0] - cand[-1]) > 4 and res[best] < bv - 0.015:
+            return None                           # неоднозначно — не рискуем
+        dy = (best - m) / self.F
+        self.v = dy
+        return dy

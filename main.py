@@ -104,7 +104,7 @@ DEFAULT_CONFIG = {
     "language": "auto",          # auto (по языку Windows) / ru / en
     "exchange_types": ["Ritual", "Currency", "Essences", "SoulCores", "Runes",
                        "Abyss", "Fragments", "UncutGems", "Idols", "Breach",
-                       "Delirium", "Expedition", "LineageSupportGems"],
+                       "Delirium", "Expedition", "LineageSupportGems", "Verisium", "Forgemarks"],
     "unique_types": ["UniqueWeapons", "UniqueArmours", "UniqueAccessories", "UniqueFlasks",
                      "UniqueCharms", "UniqueJewels", "UniqueSanctumRelics", "UniqueTablets"],
 }
@@ -115,6 +115,9 @@ if sys.stderr:  # при запуске без консоли (ярлык / pyth
 logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S",
                     handlers=_handlers)
 log = logging.getLogger("app")
+
+
+NEW_EXCHANGE_TYPES = ["Verisium", "Forgemarks"]   # появились позже: включаем у всех один раз
 
 
 def load_config() -> dict:
@@ -141,6 +144,12 @@ def load_config() -> dict:
                     hot[action] = b
             if moved:
                 user["_keys_moved"] = True
+            # новые разделы poe.ninja (сплавы экспедиции — «Verisium») добавляем один раз и тем, у кого старый список
+            seen = set(user.get("_types_seen", []))
+            if "exchange_types" in user:
+                user["exchange_types"] += [t for t in NEW_EXCHANGE_TYPES
+                                           if t not in seen and t not in user["exchange_types"]]
+            user["_types_seen"] = sorted(seen | set(NEW_EXCHANGE_TYPES))
             colors = {**cfg["colors"], **user.pop("colors", {})}
             if {k: v.upper() for k, v in colors.items()} == {"jackpot": "#FFD166", "good": "#E0B04F",
                                                              "mid": "#B5B5B5", "trash": "#6E6E6E"}:
@@ -257,6 +266,7 @@ class App:
         threading.Thread(target=self._price_loop, daemon=True).start()
         threading.Thread(target=self._watch_loop, daemon=True).start()
         threading.Thread(target=self._exp_loop, daemon=True).start()
+        threading.Thread(target=self._exp_track, daemon=True).start()
         self._hook_keys()
         import status
         status.check_stacks_async()
@@ -499,10 +509,20 @@ class App:
                 elif kind == "exp_results":
                     if not self.shown_hits:
                         try:
-                            self.overlay.show_results(ev[1], ev[2], None, 0, dict(self.cfg, _grid=None))
+                            self.overlay.show_results(ev[1], ev[2], None, 0,
+                                                      dict(self.cfg, _grid=None, _scroll_clip=True))
                             self.exp_shown = True
+                            self._exp_base = ev[3]          # где был список, когда читали награды
+                            self._exp_apply_scroll()
                         except Exception:
                             log.exception("Цены Экспедиции не показались")
+                elif kind == "exp_scroll":
+                    self._exp_apply_scroll()
+                elif kind == "exp_lost":                    # прокрутку не удалось отследить — прячем до остановки
+                    if getattr(self, "exp_shown", False) and not self.shown_hits:
+                        self.overlay.hide()
+                        self.exp_shown = False
+                    self._exp_force = True
                 elif kind == "exp_hide":
                     self._exp_hide()
                 elif kind == "hide":
@@ -809,6 +829,52 @@ class App:
         if user:
             self._exp_user_hidden = True      # спрятал сам — не показываем снова, пока окно не закроется
 
+    def _exp_apply_scroll(self):
+        if not getattr(self, "exp_shown", False) or self.shown_hits:
+            return
+        self.overlay.scroll(getattr(self, "_exp_pos", 0.0) - getattr(self, "_exp_base", 0.0))
+        if not self.overlay.visible:                        # строки уехали за край — прочитаем заново
+            self.exp_shown = False
+            self._exp_force = True
+
+    def _exp_track(self):
+        """Следит за прокруткой списка рецептов ~30 раз в секунду (только полоса списка, без распознавания)
+        и сдвигает ценники вместе со строками."""
+        import mss
+        import numpy as np
+        import expedition as X
+        tracker, last_rect, sct = X.ScrollTracker(), None, None
+        self._exp_pos = 0.0
+        while True:
+            rect = getattr(self, "_exp_rect", None)
+            if not rect or self.shown_hits or not self.cfg.get("expedition", True):
+                tracker.reset()
+                last_rect = None
+                time.sleep(0.15)
+                continue
+            try:
+                if rect != last_rect:
+                    tracker.reset()
+                    last_rect = rect
+                if sct is None:
+                    sct = mss.mss()
+                x, y, w, h = rect
+                img = np.ascontiguousarray(np.array(sct.grab({"left": x, "top": y, "width": w, "height": h}))[:, :, :3])
+                dy = tracker.step(img)
+                if dy is None:
+                    tracker.reset()
+                    self._exp_moved = time.time()
+                    self.q.put(("exp_lost",))
+                elif dy:
+                    self._exp_pos += dy
+                    self._exp_moved = time.time()
+                    self.q.put(("exp_scroll",))
+            except Exception:
+                log.exception("Прокрутка Экспедиции")
+                sct = None
+                time.sleep(0.5)
+            time.sleep(0.03)
+
     def _grab_screen(self):
         """Весь основной монитор (окно рецептов — у левого края экрана игры)."""
         import mss
@@ -825,7 +891,8 @@ class App:
         import expedition as X
         last_sig, prev_sig, index_key, index = None, None, None, None
         while True:
-            time.sleep(0.15 if getattr(self, "_exp_request", False) else 0.7)
+            moving = time.time() - getattr(self, "_exp_moved", 0) < 2.0   # список недавно листали
+            time.sleep(0.15 if getattr(self, "_exp_request", False) or moving else 0.7)
             try:
                 request = getattr(self, "_exp_request", False)
                 if not self.cfg.get("expedition", True) or self.shown_hits or not self.db:
@@ -836,9 +903,11 @@ class App:
                 always = self.cfg.get("auto_mode") == "always"
                 if not (always or request or getattr(self, "exp_shown", False)):
                     continue
+                pos_snap = getattr(self, "_exp_pos", 0.0)   # положение списка в момент снимка экрана
                 screen, mx, my = self._grab_screen()
                 panel = X.find_panel(screen)
                 if not panel:
+                    self._exp_rect = None
                     if getattr(self, "exp_shown", False):
                         self.q.put(("exp_hide",))
                     self._exp_user_hidden = False
@@ -854,6 +923,10 @@ class App:
                 elif getattr(self, "_exp_user_hidden", False):
                     continue
                 lx, ly, lw, lh = X.list_rect(panel, screen.shape)
+                self._exp_rect = (int(lx + mx), int(ly + my), int(lw), int(lh))   # для слежения за прокруткой
+                if getattr(self, "_exp_force", False):          # ценники спрятаны из-за прокрутки — читаем снова
+                    self._exp_force = False
+                    last_sig = None
                 sig = cv2.resize(cv2.cvtColor(screen[ly:ly + lh, lx:lx + lw], cv2.COLOR_BGR2GRAY),
                                  (max(8, lw // 6), max(8, lh // 6)), interpolation=cv2.INTER_AREA).astype(np.int16)
                 stable = prev_sig is not None and prev_sig.shape == sig.shape and \
@@ -869,6 +942,9 @@ class App:
                     index, index_key = X.Index(self.db.entries), key
                 t0 = time.time()
                 rows = X.read_rewards(screen, panel, index)
+                for r in rows:                          # где в строке свободное место под ценник
+                    r["tx"], r["fx"] = X.row_space(screen, panel, r)
+                    r["y"] = X.text_center_y(screen, panel, r)
                 log.info("[экспедиция] наград %d, с ценой %d за %.2f c", len(rows),
                          sum(1 for r in rows if r["entry"]), time.time() - t0)
                 if not rows:
@@ -876,41 +952,55 @@ class App:
                         self.q.put(("msg", tr("Окно рецептов вижу, но распознавание текста Windows недоступно"),
                                     "#FFC832", 5))
                     continue
-                self.q.put(("exp_results",) + self._exp_results(rows, panel, (lx, ly, lw, lh), mx, my))
+                self.q.put(("exp_results",) + self._exp_results(rows, panel, (lx, ly, lw, lh), mx, my) + (pos_snap,))
             except Exception:
                 log.exception("Экспедиция")
 
     def _exp_results(self, rows, panel, rect, mx, my):
-        """Ценники справа от окна рецептов: (область на экране, результаты для оверлея)."""
+        """Ценники в строках окна рецептов: (область на экране, результаты для оверлея).
+        Ценник стоит на пергаменте слева от текста награды; дешёвое и «нет цены» — приглушёнными
+        чернилами без плашки; лучший рецепт обведён рамкой. Нет места в строке — справа от окна."""
+        import expedition as X
         t = {**DEFAULT_CONFIG["tiers"], **self.cfg.get("tiers", {})}
         s = panel["s"]
         lx, ly, lw, lh = rect
-        bx = panel["hx"] + 392 * s                     # правее рамки окна
-        region = [int(lx + mx), int(ly + my), int(bx + 220 * s - lx), int(lh)]
+        bx = panel["hx"] + 392 * s                     # запасное место — правее рамки окна
+        region = [int(lx + mx), int(ly + my), int(bx + 330 * s - lx), int(lh)]   # длинный текст у «Unique …»
+        box_l, box_r = panel["hx"] - 152 * s - lx, panel["hx"] + 343 * s - lx   # полоса строки в окне
         priced = [r for r in rows if r["entry"]]
         best = max(priced, key=lambda r: r["entry"]["value"] * r["count"], default=None)
         results = []
         for r in rows:
             base = {"x": bx - lx, "y": r["y"] - ly, "w": 1, "h": 1, "score": 1.0, "badge": True,
-                    "trend": None, "lowconf": False, "defer": False, "mythic": False}
+                    "trend": None, "lowconf": False, "defer": False, "mythic": False, "alt_x": bx - lx}
+            if r.get("tx") is not None:
+                base.update(x=r["tx"] - 9 * s - lx, xmin=r["fx"] + 5 * s - lx)
+            if not r["entry"] and r["kind"] == "generic":     # «Unique Ring» — дорогой уник категории и шанс
+                g = X.generic_best(r["name"], self.db.entries)
+                if g:
+                    odds = X.odds_text(g["chance"])
+                    price = self.db.fmt(g["value"])
+                    results.append({**base, "name": r["name"], "value": 0.0, "tier": "trash", "noprice": True,
+                                    "quiet": True, "text": f"{g['name']} {odds} · {price}",
+                                    "short": f"{odds} · {price}"})
+                    continue
             if not r["entry"]:
                 results.append({**base, "name": r["name"], "value": 0.0, "tier": "trash",
-                                "text": tr("нет цены"), "noprice": True})
+                                "text": tr("нет цены"), "noprice": True, "quiet": True})
                 continue
             v = r["entry"]["value"] * r["count"]
             c = self.db.to_chaos(v)
             mythic = v >= float(t.get("mythic_div") or 50)
             tier = "jackpot" if (v >= t["jackpot_div"] or mythic) else "good" if c >= t["good_chaos"] \
                 else "mid" if c >= t["mid_chaos"] else "trash"
-            text = self.db.fmt(v)
-            if r["count"] > 1:
-                text = f"×{r['count']} {text}"
-            if r is best and len(priced) > 1:
-                text = "★ " + text                      # самая дорогая награда в списке
-                if tier in ("trash", "mid"):
-                    tier = "good"
-            results.append({**base, "name": r["entry"]["name"], "value": v, "tier": tier, "text": text,
-                            "mythic": mythic})
+            text = self.db.fmt(v)                         # за всю стопку: «2x Orb» рядом в той же строке
+            item = {**base, "name": r["entry"]["name"], "value": v, "tier": tier, "text": text, "mythic": mythic}
+            if r is best and len(priced) > 1 and tier != "trash":
+                item["text"] = "★ " + text                 # самая дорогая награда — рамка вокруг строки
+                item["box"] = (box_l, r["y"] - 17 * s - ly, box_r, r["y"] + 17 * s - ly)
+            elif tier == "trash":
+                item["quiet"] = True                       # копейки — не отвлекаем
+            results.append(item)
         return region, results
 
     def _watch_loop(self):

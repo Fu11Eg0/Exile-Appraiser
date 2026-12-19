@@ -58,6 +58,7 @@ EXCHANGE_LABELS = {
     "Runes": tr("Руны"), "Abyss": tr("Кости Бездны"), "Fragments": tr("Фрагменты"), "UncutGems": tr("Неогранённые камни"),
     "Idols": tr("Идолы"), "Breach": tr("Катализаторы"), "Delirium": tr("Жидкие эмоции"), "Expedition": tr("Экспедиция"),
     "LineageSupportGems": tr("Камни родословной"),
+    "Verisium": tr("Верисий и сплавы"), "Forgemarks": tr("Кузнечные и кровавые метки"),
 }
 UNIQUE_LABELS = {
     "UniqueWeapons": tr("Уники: оружие"), "UniqueArmours": tr("Уники: броня"), "UniqueAccessories": tr("Уники: бижутерия"),
