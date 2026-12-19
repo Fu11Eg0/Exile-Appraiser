@@ -81,6 +81,15 @@ SYSTEM = {
 PLAIN_OK = {0x1B} | set(range(0x70, 0x88))   # Esc и F1–F24 без модификаторов — нормально
 
 
+# Популярные прайсчекеры (Awakened PoE Trade / Exiled Exchange 2) — их клавиши по умолчанию
+TOOLS = {
+    (("ctrl",), _k("D")): "Exiled Exchange / Awakened: проверка цены",
+    (("alt",), _k("D")): "Exiled Exchange / Awakened: проверка предмета",
+    (("alt",), _k("W")): "Exiled Exchange / Awakened: открыть вики",
+    (("ctrl", "shift"), _k("D")): "Exiled Exchange: прайсчек",
+}
+
+
 def check(binding):
     """Возвращает (уровень, текст): уровень 'block', 'warn' или None."""
     if not binding:
@@ -90,6 +99,8 @@ def check(binding):
         return "block", tr("Эту комбинацию перехватывает Windows: {w}").format(w=tr(SYSTEM[key]))
     if key in GAME:
         return "warn", tr("В игре это «{a}» — игра тоже сработает").format(a=tr(GAME[key]))
+    if key in TOOLS:
+        return "warn", tr("Это клавиша другой программы — {a}").format(a=tr(TOOLS[key]))
     if not key[0] and key[1] not in PLAIN_OK:
         return "warn", tr("Клавиша без Alt / Ctrl сработает, даже когда пишешь в чат")
     return None, ""

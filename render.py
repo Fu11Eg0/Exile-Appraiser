@@ -104,7 +104,8 @@ class Scene:
                 g.rounded_rectangle((x0 - 2, y0 - 2, x1 + 2, y1 + 2), r + 2, outline=rgb + (150,), width=q(6))
 
     def pill(self, cx, y, text, color, size, anchor="bottom", extra=None, extra_color=None):
-        """Полупрозрачная «таблетка» с ценой. anchor: bottom — y это нижний край, top — верхний."""
+        """Полупрозрачная «таблетка» с ценой. anchor: bottom — y это нижний край, top — верхний,
+        left — cx это левый край, y — середина (ценник у строки награды в Экспедиции)."""
         rgb = hex_rgb(color)
         f = font(size)
         # ★ рисуется векторно: в шрифтах Windows (Segoe UI) этого символа нет — был бы пустой квадратик
@@ -122,9 +123,9 @@ class Scene:
         pad = max(5, int(size * 0.55))
         ph = asc + desc + 4
         pw = tw + ew + pad * 2
-        x0 = int(cx - pw / 2)
+        x0 = int(cx) if anchor == "left" else int(cx - pw / 2)
         x0 = max(2, min(x0, int(self.w - pw - 2)))        # ценник у края экрана не обрезается
-        y0 = int(y - ph) if anchor == "bottom" else int(y)
+        y0 = int(y - ph) if anchor == "bottom" else int(y - ph / 2) if anchor == "left" else int(y)
         y0 = max(2, min(y0, self.h - ph - 2))
         bg_a = int(255 * self.style.get("label_alpha", 0.82))
         # тень
@@ -361,6 +362,8 @@ def build_scene(w, h, offset, results, summary, style):
     colors = style["colors"]
     below = style.get("label_position") == "below"
     for r in results:
+        if r.get("badge"):                 # ценник у строки (Экспедиция) — без рамки
+            continue
         col = SILVER if r.get("silver") else colors[r["tier"]]
         x0, y0 = ox + r["x"], oy + r["y"]
         x1, y1 = x0 + r["w"], y0 + r["h"]
@@ -369,6 +372,13 @@ def build_scene(w, h, offset, results, summary, style):
             sc.mythic_frame(x0, y0, x1, y1)
     for r in results:  # ценники поверх всех рамок
         col = SILVER if r.get("silver") else colors[r["tier"]]
+        if r.get("badge"):
+            size = max(8, round((style.get("label_font_size") or 13) * style.get("scale", 1.0)))
+            sc.pill(ox + r["x"], oy + r["y"], r["text"], "#8A8F99" if r.get("noprice") else col, size,
+                    anchor="left")
+            if r.get("mythic"):
+                sc.mythic_frame(ox + r["x"] - 4, oy + r["y"] - 12, ox + r["x"] + 90, oy + r["y"] + 12)
+            continue
         x0, y0 = ox + r["x"], oy + r["y"]
         x1, y1 = x0 + r["w"], y0 + r["h"]
         size = style.get("label_font_size") or max(10, min(15, int(min(r["w"], 64) / 4.6)))

@@ -713,6 +713,10 @@ class Dashboard:
             b = ttk.Button(grid, style="Key.TButton", command=lambda a=action: self.start_capture(a))
             b.grid(row=row, column=1, sticky="e", pady=3, padx=(12, 0))
             self.key_buttons[action] = b
+            if action != "settings":            # панель должна открываться хоть как-то — её клавишу не снимаем
+                x = ttk.Button(grid, text="✕", width=3, style="Small.TButton",
+                               command=lambda a=action: self._clear_key(a))
+                x.grid(row=row, column=2, sticky="e", pady=3, padx=(6, 0))
         grid.columnconfigure(0, weight=1)
 
         # подтверждение, если комбинация занята игрой
@@ -735,8 +739,18 @@ class Dashboard:
                tr("Программа знает стандартные клавиши Path of Exile 2 и системные сочетания Windows. "
                   "Сочетания Windows (Alt + Tab, Alt + F4…) назначить нельзя. Если комбинация занята игрой, "
                   "программа предупредит и спросит. Оранжевая подсказка у клавиши — она тоже что-то делает в игре. "
-                  "Безопаснее всего Alt + знаки рядом с Enter: ] [ \\ . ;"))
+                  "Безопаснее всего F-клавиши без Alt и Ctrl (F2–F7, F9–F12): игра их почти не использует, "
+                  "и они не пересекаются с другими программами вроде Awakened/Exiled Exchange (у них Alt + D и Ctrl + D). "
+                  "✕ — снять клавишу совсем: редкие действия есть кнопками в панели."))
         self.refresh_keys()
+
+    def _clear_key(self, action):
+        """Снять клавишу: действие остаётся доступным кнопкой в панели."""
+        self.cfg["hotkeys"][action] = None
+        self.app.save()
+        self.refresh_keys()
+        self.key_status.config(text=tr("Клавиша снята: «{a}»").format(a=ACTION_LABELS.get(action, action)),
+                               foreground=T.MUTED)
 
     def refresh_keys(self):
         import keyconflicts
@@ -1267,7 +1281,10 @@ class Dashboard:
         self.show_trend = tk.BooleanVar(value=self.cfg.get("show_trend", True))
         self.show_conf = tk.BooleanVar(value=self.cfg.get("show_confidence", True))
         self.read_stacks = tk.BooleanVar(value=self.cfg.get("read_stacks", True))
+        self.expedition = tk.BooleanVar(value=self.cfg.get("expedition", True))
         for var, text in ((self.read_stacks, tr("Учитывать количество в стопке: «×5 1.2 div» — цена всей стопки")),
+                          (self.expedition, tr("Экспедиция: цены справа от рецептов в окне Runeshape Combinations "
+                                               "(в режиме «Всегда» — сами, иначе по клавише цен)")),
                           (self.glow, tr("Мягкое свечение рамок")),
                           (self.pulse, tr("Пульсация золотой рамки у джекпота")),
                           (self.scan_status, tr("Плашка «Считаю цены…» под окном, пока ищутся цены — видно, что программа работает")),
@@ -1304,6 +1321,7 @@ class Dashboard:
         self.cfg["label_alpha"] = round(float(self.label_alpha.get()), 2)
         self.cfg["overlay_glow"] = bool(self.glow.get())
         self.cfg["read_stacks"] = bool(self.read_stacks.get())
+        self.cfg["expedition"] = bool(self.expedition.get())
         self.cfg["jackpot_pulse"] = bool(self.pulse.get())
         self.cfg["scan_status"] = bool(self.scan_status.get())
         self.cfg["defer_hint"] = bool(self.defer_hint.get())
@@ -1454,6 +1472,13 @@ class Dashboard:
             self.app.q.put(("call", done))
         threading.Thread(target=work, daemon=True).start()
 
+    def _debug_later(self):
+        """Отладка кнопкой (у неё больше нет клавиши): 3 секунды — переключиться в игру на окно ритуала."""
+        self.report_info.config(text=tr("Переключись в игру на окно ритуала — снимок через 3 секунды…"))
+        self.root.after(3000, lambda: self.app.q.put(("debug",)))
+        self.root.after(3600, lambda: self.report_info.config(
+            text=tr("Снимок сохранён в папку debug — его же положит в отчёт кнопка «Создать отчёт».")))
+
     def _open_issue(self):
         import webbrowser
         import bugreport
@@ -1488,6 +1513,7 @@ class Dashboard:
         row.pack(fill="x", pady=(4, 0))
         ttk.Button(row, text=tr("Создать отчёт"), style="Accent.TButton", command=self._make_report).pack(side="left")
         ttk.Button(row, text=tr("Сообщить на GitHub"), command=self._open_issue).pack(side="left", padx=8)
+        ttk.Button(row, text=tr("Отладочный снимок через 3 с"), command=self._debug_later).pack(side="left")
         self.report_info = ttk.Label(c, text="", style="Muted.TLabel", wraplength=640, justify="left")
         self.report_info.pack(anchor="w", pady=(6, 0))
 

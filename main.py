@@ -2,12 +2,11 @@
 
 Запуск с ярлыка открывает панель со всеми настройками; крестик прячет её в трей.
 Клавиши по умолчанию (меняются в панели, вкладка «Клавиши»):
-Alt + ]   — показать цены (повторное нажатие — спрятать)
-Alt + [   — выбрать область окна награды
+F6        — показать цены (повторное нажатие — спрятать)
+F7        — открыть панель
 Esc       — спрятать цены
-Alt + \\   — обновить цены с poe.ninja
-Alt + .   — открыть панель
-Alt + D   — отладка
+Выбор области, обновление цен, выход и отладка — без клавиш по умолчанию (кнопки в панели,
+клавишу можно назначить на странице «Клавиши»).
 Alt + End — выйти
 """
 import copy
@@ -35,10 +34,21 @@ def hk(mods, vk, name):
 
 
 # vk — виртуальный код клавиши Windows (физическая кнопка, на русской раскладке ] — это «ъ»)
+# Без Alt: на Alt у игры и у других программ много своего (Awakened/Exiled Exchange — Alt + D, Ctrl + D),
+# и комбинации срабатывали случайно. F6/F7 игра не использует. Редкие действия — без клавиш (кнопки в панели).
 DEFAULT_HOTKEYS = {
+    "scan":     hk([], 0x75, "F6"),
+    "select":   None,
+    "hide":     hk([], 0x1B, "Esc"),
+    "refresh":  None,
+    "settings": hk([], 0x76, "F7"),
+    "quit":     None,
+    "debug":    None,
+}
+# Старые клавиши по умолчанию (до 1.5.1): кто их не менял — переезжает на новые
+OLD_DEFAULT_HOTKEYS = {
     "scan":     hk(["alt"], 0xDD, "]"),
     "select":   hk(["alt"], 0xDB, "["),
-    "hide":     hk([], 0x1B, "Esc"),
     "refresh":  hk(["alt"], 0xDC, "\\"),
     "settings": hk(["alt"], 0xBE, "."),
     "quit":     hk(["alt"], 0x23, "End"),
@@ -62,6 +72,7 @@ DEFAULT_CONFIG = {
     "tiers": {"jackpot_div": 2.0, "good_chaos": 5, "mid_chaos": 1, "mythic_div": 50.0},
     "price_currency": "chaos",   # в чём писать цены: chaos / exalted / divine
     "read_stacks": True,         # читать число в стопке и умножать цену
+    "expedition": True,          # прайсчек Экспедиции: окно рецептов Runeshape Combinations
     "colors": {"jackpot": "#FFC832", "good": "#35E07A", "mid": "#8AB4F8", "trash": "#FF5050"},
     "label_font_size": 0,        # 0 — подбирается по размеру клетки
     "label_position": "inside",  # inside — внизу предмета, below — под предметом
@@ -120,9 +131,16 @@ def load_config() -> dict:
             saved = user.pop("hotkeys", {})
             if saved.get("settings") == {"mods": ["alt"], "vk": 0x4F, "name": "O"}:
                 saved.pop("settings")  # старое значение по умолчанию -> новое Alt + .
+            moved = False
             for action, b in saved.items():
+                old = OLD_DEFAULT_HOTKEYS.get(action)
+                if old and b and b.get("vk") == old["vk"] and sorted(b.get("mods", [])) == old["mods"]:
+                    moved = True                    # не менял — берём новую клавишу по умолчанию
+                    continue
                 if action in hot and (b is None or "vk" in b):  # старый формат (sc) — сбрасываем
                     hot[action] = b
+            if moved:
+                user["_keys_moved"] = True
             colors = {**cfg["colors"], **user.pop("colors", {})}
             if {k: v.upper() for k, v in colors.items()} == {"jackpot": "#FFD166", "good": "#E0B04F",
                                                              "mid": "#B5B5B5", "trash": "#6E6E6E"}:
@@ -238,6 +256,7 @@ class App:
         threading.Thread(target=self._init_prices, daemon=True).start()
         threading.Thread(target=self._price_loop, daemon=True).start()
         threading.Thread(target=self._watch_loop, daemon=True).start()
+        threading.Thread(target=self._exp_loop, daemon=True).start()
         self._hook_keys()
         import status
         status.check_stacks_async()
@@ -430,9 +449,14 @@ class App:
                                     lambda b: self.q.put(("captured", b)))
         self.root.after(25, self._poll_keys)
         h = self.cfg["hotkeys"]
-        log.info("Готово. %s — цены, %s — область, %s — настройки, %s — выход",
-                 combo_label(h["scan"]), combo_label(h["select"]),
-                 combo_label(h["settings"]), combo_label(h["quit"]))
+        log.info("Готово. %s — цены, %s — настройки, %s — спрятать",
+                 combo_label(h["scan"]), combo_label(h["settings"]), combo_label(h["hide"]))
+        if self.cfg.pop("_keys_moved", False):
+            self.save()
+            log.info("Клавиши переехали с Alt на новые по умолчанию")
+            self.root.after(2500, lambda: self.q.put(("msg", tr("Новые клавиши: {s} — цены, {p} — панель. "
+                                                               "Комбинаций с Alt больше нет").format(
+                s=combo_label(h["scan"]), p=combo_label(h["settings"])), "#FFC832", 8)))
 
     def _poll_keys(self):
         try:
@@ -450,10 +474,28 @@ class App:
                 if kind == "scan":
                     if self.overlay.visible and self.shown_hits:   # повторное нажатие — спрятать цены
                         self._user_hide()
+                    elif getattr(self, "exp_shown", False):        # цены Экспедиции — спрятать
+                        self._exp_hide(user=True)
+                    elif self.cfg.get("expedition", True):
+                        self._exp_request = True                   # сначала смотрим, не окно ли рецептов
                     else:
                         self._manual_scan()
+                elif kind == "manual_ritual":
+                    self._manual_scan()
+                elif kind == "exp_results":
+                    if not self.shown_hits:
+                        try:
+                            self.overlay.show_results(ev[1], ev[2], None, 0, dict(self.cfg, _grid=None))
+                            self.exp_shown = True
+                        except Exception:
+                            log.exception("Цены Экспедиции не показались")
+                elif kind == "exp_hide":
+                    self._exp_hide()
                 elif kind == "hide":
-                    self._user_hide()
+                    if getattr(self, "exp_shown", False) and not self.shown_hits:
+                        self._exp_hide(user=True)
+                    else:
+                        self._user_hide()
                 elif kind == "debug":
                     self._manual_scan("debug")
                 elif kind == "msg":
@@ -740,6 +782,118 @@ class App:
         threading.Thread(target=self._scan, args=(source,), daemon=True).start()
 
     # ---------- автоскан ----------
+    # ---------- Экспедиция (Runes of Aldur) ----------
+    def _exp_hide(self, user=False):
+        if getattr(self, "exp_shown", False) and not self.shown_hits:
+            self.overlay.hide()
+        self.exp_shown = False
+        if user:
+            self._exp_user_hidden = True      # спрятал сам — не показываем снова, пока окно не закроется
+
+    def _grab_screen(self):
+        """Весь основной монитор (окно рецептов — у левого края экрана игры)."""
+        import mss
+        import numpy as np
+        with mss.mss() as sct:
+            mon = sct.monitors[1]
+            return np.ascontiguousarray(np.array(sct.grab(mon))[:, :, :3]), mon["left"], mon["top"]
+
+    def _exp_loop(self):
+        """Окно рецептов Экспедиции: нашли — читаем награды и ставим цены справа от строк;
+        прокрутили список — читаем заново; закрыли окно — убираем."""
+        import cv2
+        import numpy as np
+        import expedition as X
+        last_sig, prev_sig, index_key, index = None, None, None, None
+        while True:
+            time.sleep(0.15 if getattr(self, "_exp_request", False) else 0.7)
+            try:
+                request = getattr(self, "_exp_request", False)
+                if not self.cfg.get("expedition", True) or self.shown_hits or not self.db:
+                    if request:
+                        self._exp_request = False
+                        self.q.put(("manual_ritual",))
+                    continue
+                always = self.cfg.get("auto_mode") == "always"
+                if not (always or request or getattr(self, "exp_shown", False)):
+                    continue
+                screen, mx, my = self._grab_screen()
+                panel = X.find_panel(screen)
+                if not panel:
+                    if getattr(self, "exp_shown", False):
+                        self.q.put(("exp_hide",))
+                    self._exp_user_hidden = False
+                    last_sig = prev_sig = None
+                    if request:                         # это не Экспедиция — обычный скан ритуала
+                        self._exp_request = False
+                        self.q.put(("manual_ritual",))
+                    continue
+                if request:
+                    self._exp_request = False
+                    self._exp_user_hidden = False
+                    last_sig = None
+                elif getattr(self, "_exp_user_hidden", False):
+                    continue
+                lx, ly, lw, lh = X.list_rect(panel, screen.shape)
+                sig = cv2.resize(cv2.cvtColor(screen[ly:ly + lh, lx:lx + lw], cv2.COLOR_BGR2GRAY),
+                                 (max(8, lw // 6), max(8, lh // 6)), interpolation=cv2.INTER_AREA).astype(np.int16)
+                stable = prev_sig is not None and prev_sig.shape == sig.shape and \
+                    float(np.abs(sig - prev_sig).mean()) < 2.5
+                prev_sig = sig
+                same = last_sig is not None and last_sig.shape == sig.shape and \
+                    float(np.abs(sig - last_sig).mean()) < 2.5
+                if same or not (stable or request):
+                    continue                            # ничего не поменялось / список ещё листается
+                last_sig = sig
+                key = (id(self.db), getattr(self.db, "timestamp", None))
+                if key != index_key:
+                    index, index_key = X.Index(self.db.entries), key
+                t0 = time.time()
+                rows = X.read_rewards(screen, panel, index)
+                log.info("[экспедиция] наград %d, с ценой %d за %.2f c", len(rows),
+                         sum(1 for r in rows if r["entry"]), time.time() - t0)
+                if not rows:
+                    if not X.available():
+                        self.q.put(("msg", tr("Окно рецептов вижу, но распознавание текста Windows недоступно"),
+                                    "#FFC832", 5))
+                    continue
+                self.q.put(("exp_results",) + self._exp_results(rows, panel, (lx, ly, lw, lh), mx, my))
+            except Exception:
+                log.exception("Экспедиция")
+
+    def _exp_results(self, rows, panel, rect, mx, my):
+        """Ценники справа от окна рецептов: (область на экране, результаты для оверлея)."""
+        t = {**DEFAULT_CONFIG["tiers"], **self.cfg.get("tiers", {})}
+        s = panel["s"]
+        lx, ly, lw, lh = rect
+        bx = panel["hx"] + 392 * s                     # правее рамки окна
+        region = [int(lx + mx), int(ly + my), int(bx + 220 * s - lx), int(lh)]
+        priced = [r for r in rows if r["entry"]]
+        best = max(priced, key=lambda r: r["entry"]["value"] * r["count"], default=None)
+        results = []
+        for r in rows:
+            base = {"x": bx - lx, "y": r["y"] - ly, "w": 1, "h": 1, "score": 1.0, "badge": True,
+                    "trend": None, "lowconf": False, "defer": False, "mythic": False}
+            if not r["entry"]:
+                results.append({**base, "name": r["name"], "value": 0.0, "tier": "trash",
+                                "text": tr("нет цены"), "noprice": True})
+                continue
+            v = r["entry"]["value"] * r["count"]
+            c = self.db.to_chaos(v)
+            mythic = v >= float(t.get("mythic_div") or 50)
+            tier = "jackpot" if (v >= t["jackpot_div"] or mythic) else "good" if c >= t["good_chaos"] \
+                else "mid" if c >= t["mid_chaos"] else "trash"
+            text = self.db.fmt(v)
+            if r["count"] > 1:
+                text = f"×{r['count']} {text}"
+            if r is best and len(priced) > 1:
+                text = "★ " + text                      # самая дорогая награда в списке
+                if tier in ("trash", "mid"):
+                    tier = "good"
+            results.append({**base, "name": r["entry"]["name"], "value": v, "tier": tier, "text": text,
+                            "mythic": mythic})
+        return region, results
+
     def _watch_loop(self):
         """Следит за областью.
         1) Окно ритуала закрылось (сетки больше не видно) — сразу убираем цены, в любом режиме.
