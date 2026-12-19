@@ -395,12 +395,10 @@ def _badge(sc, r, ox, oy, col, style):
                     sc.quiet(xr, y, text, qs)
                     return
             elif xr - sc.pill_width(text, fs) >= xmin:
-                x0, y0, x1, y1 = sc.pill(xr, y, text, pill_col, fs, anchor="right")
-                if r.get("mythic"):
-                    sc.mythic_frame(x0 - 2, y0 - 2, x1 + 2, y1 + 2)
+                sc.pill(xr, y, text, pill_col, fs, anchor="right")
                 return
-        if r.get("quiet"):
-            return                       # дешёвое / без цены и места нет — просто не шумим
+        if r.get("quiet") and not r.get("generic"):
+            return                       # «нет цены» и места нет — просто не шумим
         cx = ox + r.get("alt_x", r["x"])
     else:
         cx = ox + r["x"]
@@ -419,7 +417,11 @@ def build_scene(w, h, offset, results, summary, style):
         if r.get("badge"):                 # ценник у строки (Экспедиция): рамка только у лучшего рецепта
             if r.get("box"):
                 bx0, by0, bx1, by1 = r["box"]
-                sc.frame(ox + bx0, oy + by0, ox + bx1, oy + by1, colors[r["tier"]], r["tier"])
+                # лучшая награда — рамка с уголками и пульсом (как у джекпота), но в цвет своего тира
+                sc.frame(ox + bx0, oy + by0, ox + bx1, oy + by1, colors[r["tier"]],
+                         "jackpot" if r.get("best") else r["tier"])
+                if r.get("mythic"):
+                    sc.mythic_frame(ox + bx0, oy + by0, ox + bx1, oy + by1)
             continue
         col = SILVER if r.get("silver") else colors[r["tier"]]
         x0, y0 = ox + r["x"], oy + r["y"]

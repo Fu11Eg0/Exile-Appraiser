@@ -73,6 +73,7 @@ DEFAULT_CONFIG = {
     "price_currency": "chaos",   # в чём писать цены: chaos / exalted / divine
     "read_stacks": True,         # читать число в стопке и умножать цену
     "expedition": True,          # прайсчек Экспедиции: окно рецептов Runeshape Combinations
+    "rumours": True,             # Экспедиция: оценка слухов острова в окне Uncharted Waters (логбук)
     "colors": {"jackpot": "#FFC832", "good": "#35E07A", "mid": "#8AB4F8", "trash": "#FF5050"},
     "label_font_size": 0,        # 0 — подбирается по размеру клетки
     "label_position": "inside",  # inside — внизу предмета, below — под предметом
@@ -514,6 +515,12 @@ class App:
                             self.exp_shown = True
                             self._exp_base = ev[3]          # где был список, когда читали награды
                             self._exp_apply_scroll()
+                            # как в ритуале: звук на новый джекпот (рамка у него и так пульсирует)
+                            jp = {r["name"] for r in ev[2] if r.get("tier") == "jackpot" and not r.get("noprice")}
+                            if jp and jp != getattr(self, "_exp_jackpots", set()):
+                                self.play_jackpot()
+                            self._exp_jackpots = jp
+                            self._warn_stale()
                         except Exception:
                             log.exception("Цены Экспедиции не показались")
                 elif kind == "exp_scroll":
@@ -641,7 +648,22 @@ class App:
         self.watching = False
         self.need_baseline = True  # в режиме always не показывать снова, пока окно не изменится
 
+    def _warn_stale(self):
+        """Цены давно не обновлялись (poe.ninja не отвечает) — предупреждаем, не чаще раза в 15 минут."""
+        import status
+        if not status.prices_stale(self) or time.time() - getattr(self, "_stale_warned", 0) < 15 * 60:
+            return
+        self._stale_warned = time.time()
+        ts = getattr(self.db, "timestamp", 0) if self.db else 0
+        when = status._ago(ts) if ts else tr("давно")
+        log.warning("Цены устарели (обновлены %s)", when)
+        from toast import Toast
+        Toast(self.root, tr("Цены устарели"),
+              tr("Последнее обновление — {when}. poe.ninja не отвечает, цены могут быть неточными.").format(when=when),
+              button=tr("Обновить"), on_click=lambda: self.refresh_prices(announce=True), seconds=10)
+
     def _show(self, hits_results, summary, source):
+        self._warn_stale()
         jackpots = {(r["name"], r["x"] // 20, r["y"] // 20) for r in hits_results if r["tier"] == "jackpot"}
         if jackpots and jackpots != self._last_jackpots:   # звук только на новый джекпот
             self.play_jackpot()
@@ -823,6 +845,7 @@ class App:
     # ---------- автоскан ----------
     # ---------- Экспедиция (Runes of Aldur) ----------
     def _exp_hide(self, user=False):
+        self._exp_jackpots = set()               # окно закрыли — следующий джекпот снова со звуком
         if getattr(self, "exp_shown", False) and not self.shown_hits:
             self.overlay.hide()
         self.exp_shown = False
@@ -889,7 +912,9 @@ class App:
         import cv2
         import numpy as np
         import expedition as X
+        import rumours as R
         last_sig, prev_sig, index_key, index = None, None, None, None
+        rum_key = rum_sig = None
         while True:
             moving = time.time() - getattr(self, "_exp_moved", 0) < 2.0   # список недавно листали
             time.sleep(0.15 if getattr(self, "_exp_request", False) or moving else 0.7)
@@ -908,6 +933,31 @@ class App:
                 panel = X.find_panel(screen)
                 if not panel:
                     self._exp_rect = None
+                    pop = R.find_popup(screen) if self.cfg.get("rumours", True) else None
+                    if pop:                             # окно логбука «Uncharted Waters» — оцениваем слухи
+                        if request:
+                            self._exp_request = False
+                            self._exp_user_hidden = False
+                            rum_key = None
+                        elif getattr(self, "_exp_user_hidden", False):
+                            continue
+                        boxes = R.row_boxes(pop, screen.shape)
+                        y0, y1 = boxes[0][1], boxes[-1][3]
+                        x0, x1 = boxes[0][0], boxes[0][2]
+                        sig = cv2.resize(cv2.cvtColor(screen[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY), (40, 16),
+                                         interpolation=cv2.INTER_AREA).astype(np.int16)
+                        key = (int(pop["cx"]) // 4, int(pop["top"]) // 4)
+                        if rum_key == key and rum_sig is not None and float(np.abs(sig - rum_sig).mean()) < 3:
+                            continue                    # то же окно, те же слухи
+                        rum_key, rum_sig = key, sig
+                        rows = R.read_rumours(screen, pop)
+                        log.info("[слухи] %s", ", ".join(f"{r['key']} {r['rating']}" for r in rows) or "не прочитал")
+                        if rows:
+                            self.q.put(("exp_results",) + self._rum_results(rows, pop, mx, my) + (pos_snap,))
+                        elif getattr(self, "exp_shown", False):
+                            self.q.put(("exp_hide",))
+                        continue
+                    rum_key = rum_sig = None
                     if getattr(self, "exp_shown", False):
                         self.q.put(("exp_hide",))
                     self._exp_user_hidden = False
@@ -956,10 +1006,34 @@ class App:
             except Exception:
                 log.exception("Экспедиция")
 
+    def _rum_results(self, rows, pop, mx, my):
+        """Слухи острова: справа от окна — оценка из таблицы и что там, у строки — рамка в цвет оценки."""
+        import rumours as R
+        s = pop["s"]
+        lx = pop["cx"] - 175 * s
+        ly = rows[0]["y"] - 40 * s
+        bx = pop["cx"] + 182 * s                       # правее рамки окна
+        region = [int(lx + mx), int(ly + my), int(bx + 380 * s - lx), int(rows[-1]["y"] + 40 * s - ly)]
+        tier_of = lambda rt: "jackpot" if R.rank(rt) <= 1 else "good" if R.rank(rt) <= 3 \
+            else "mid" if R.rank(rt) <= 5 else "trash"
+        best = min(rows, key=lambda r: R.rank(r["rating"]))
+        many_best = sum(1 for r in rows if R.rank(r["rating"]) == R.rank(best["rating"])) > 1
+        results = []
+        for r in rows:
+            is_best = r is best and not many_best and len(rows) > 1
+            text = f"{r['rating']}  {r['mods']} · {r['map']}"
+            results.append({"x": bx - lx, "y": r["y"] - ly, "w": 1, "h": 1, "score": 1.0, "badge": True,
+                            "trend": None, "lowconf": False, "defer": False, "mythic": False,
+                            "name": r["key"], "value": 0.0, "tier": tier_of(r["rating"]), "best": is_best,
+                            "text": ("★ " if is_best else "") + text,
+                            "box": (r["x0"] - 12 * s - lx, r["y"] - 18 * s - ly, r["x1"] + 12 * s - lx,
+                                    r["y"] + 18 * s - ly)})
+        return region, results
+
     def _exp_results(self, rows, panel, rect, mx, my):
         """Ценники в строках окна рецептов: (область на экране, результаты для оверлея).
-        Ценник стоит на пергаменте слева от текста награды; дешёвое и «нет цены» — приглушёнными
-        чернилами без плашки; лучший рецепт обведён рамкой. Нет места в строке — справа от окна."""
+        Как в ритуале: у каждой награды с ценой рамка в цвет тира и ценник (на пергаменте слева от текста),
+        лучшая — со ★ и переливающейся рамкой; «нет цены» — бледными чернилами. Нет места в строке — справа от окна."""
         import expedition as X
         t = {**DEFAULT_CONFIG["tiers"], **self.cfg.get("tiers", {})}
         s = panel["s"]
@@ -981,7 +1055,7 @@ class App:
                     odds = X.odds_text(g["chance"])
                     price = self.db.fmt(g["value"])
                     results.append({**base, "name": r["name"], "value": 0.0, "tier": "trash", "noprice": True,
-                                    "quiet": True, "text": f"{g['name']} {odds} · {price}",
+                                    "quiet": True, "generic": True, "text": f"{g['name']} {odds} · {price}",
                                     "short": f"{odds} · {price}"})
                     continue
             if not r["entry"]:
@@ -994,12 +1068,14 @@ class App:
             tier = "jackpot" if (v >= t["jackpot_div"] or mythic) else "good" if c >= t["good_chaos"] \
                 else "mid" if c >= t["mid_chaos"] else "trash"
             text = self.db.fmt(v)                         # за всю стопку: «2x Orb» рядом в той же строке
-            item = {**base, "name": r["entry"]["name"], "value": v, "tier": tier, "text": text, "mythic": mythic}
-            if r is best and len(priced) > 1 and tier != "trash":
-                item["text"] = "★ " + text                 # самая дорогая награда — рамка вокруг строки
-                item["box"] = (box_l, r["y"] - 17 * s - ly, box_r, r["y"] + 17 * s - ly)
-            elif tier == "trash":
-                item["quiet"] = True                       # копейки — не отвлекаем
+            is_best = r is best
+            if tier == "trash" and self.cfg.get("hide_trash") and not is_best:
+                continue                                    # как в ритуале: дешёвое можно не показывать
+            if is_best or tier == "jackpot":
+                text = "★ " + text
+            # как в ритуале: рамка вокруг строки в цвет тира; лучшая награда — переливающаяся рамка
+            item = {**base, "name": r["entry"]["name"], "value": v, "tier": tier, "text": text, "mythic": mythic,
+                    "best": is_best, "box": (box_l, r["y"] - 17 * s - ly, box_r, r["y"] + 17 * s - ly)}
             results.append(item)
         return region, results
 

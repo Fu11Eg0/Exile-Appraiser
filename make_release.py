@@ -3,6 +3,7 @@
   python make_release.py keygen   — один раз: создать ключ подписи
   python make_release.py build    — собрать dist/poe2_ritual_pricer.zip и подпись .sig
   python make_release.py sign-setup — скачать установщик, который собрал GitHub, и подписать его
+  python make_release.py publish  — ВСЁ СРАЗУ (release.bat): версия, проверка, zip, релиз, подпись установщика
 
 Закрытый ключ хранится в %USERPROFILE%\\.poe2pricer\\signing_key — ВНЕ папки программы и репозитория.
 Никому его не отдавай и не загружай на GitHub: у кого ключ, тот может выпускать «обновления».
@@ -153,5 +154,174 @@ def build():
           f'--title "v{version}" --notes "Что нового: ..."')
 
 
+
+# ---------- release.bat: весь выпуск одной командой (нужен GitHub CLI) ----------
+def _gh_path():
+    import shutil
+    for p in (shutil.which("gh"), r"C:\Program Files\GitHub CLI\gh.exe",
+              str(Path.home() / r"AppData\Local\Programs\GitHub CLI\gh.exe")):
+        if p and Path(p).exists():
+            return p
+    return None
+
+
+def _git_path():
+    """git из GitHub Desktop (в PATH его обычно нет) — только чтобы проверить, что всё отправлено."""
+    import shutil
+    g = shutil.which("git")
+    if g:
+        return g
+    root = Path.home() / r"AppData\Local\GitHubDesktop"
+    found = sorted(root.glob(r"app-*\resources\app\git\cmd\git.exe")) if root.exists() else []
+    return str(found[-1]) if found else None
+
+
+def _run(args, check=True, capture=True):
+    import subprocess
+    r = subprocess.run(args, capture_output=capture, text=True, encoding="utf-8", errors="replace", cwd=APP_DIR)
+    if check and r.returncode != 0:
+        raise RuntimeError(((r.stderr or "") + (r.stdout or "")).strip() or f"ошибка: {' '.join(args[:3])}")
+    return (r.stdout or "").strip()
+
+
+def _ask(text, default=""):
+    v = input(text).strip()
+    return v or default
+
+
+def _build_zip(key, version):
+    files = sorted(p for p in APP_DIR.iterdir()
+                   if p.is_file() and INCLUDE.match(p.name) and p.name not in EXCLUDE)
+    DIST.mkdir(exist_ok=True)
+    out = DIST / "poe2_ritual_pricer.zip"
+    sig_file = DIST / "poe2_ritual_pricer.zip.sig"
+    sig_file.unlink(missing_ok=True)
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in files:
+            z.write(p, f"poe2_ritual_pricer/{p.name}")
+    sig_file.write_text(base64.b64encode(key.sign(out.read_bytes())).decode() + "\n")
+    return out, sig_file, files
+
+
+def publish():
+    import json
+    import time
+    line = "=" * 64
+    gh = _gh_path()
+    if not gh:
+        sys.exit(f"{line}\nНужен GitHub CLI (официальная программа GitHub), один раз:\n"
+                 "  1) открой «Терминал» или cmd и выполни:  winget install --id GitHub.cli\n"
+                 "     (или скачай установщик с https://cli.github.com)\n"
+                 "  2) закрой и снова открой это окно, запусти release.bat ещё раз\n" + line)
+    import subprocess
+    if subprocess.run([gh, "auth", "status"], capture_output=True).returncode != 0:
+        print("Нужно один раз войти в GitHub CLI. Сейчас откроется вход через браузер:\n"
+              "  выбирай GitHub.com → HTTPS → Login with a web browser, скопируй код и вставь его на сайте.")
+        input("Enter — начать вход… ")
+        _run([gh, "auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"],
+             capture=False)
+    repo = (APP_DIR / "update_repo.txt").read_text("utf-8").strip()
+    api = lambda path: json.loads(_run([gh, "api", path]))
+
+    # 1. версия
+    cur = (APP_DIR / "VERSION").read_text().strip()
+    latest = ""
+    try:
+        latest = api(f"repos/{repo}/releases/latest").get("tag_name", "").lstrip("vV")
+    except Exception:
+        pass
+    ver = lambda v: tuple(int(x) for x in v.split("."))
+    base = latest or cur
+    suggest = ".".join(map(str, ver(base)[:-1] + (ver(base)[-1] + 1,)))
+    if latest and ver(cur) > ver(latest):
+        suggest = cur                              # VERSION уже подняли вручную
+    print(line)
+    print(f"Последний релиз на GitHub: v{latest or '—'}.   В файле VERSION: {cur}")
+    version = _ask(f"Номер новой версии [Enter = {suggest}]: ", suggest)
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        sys.exit("Версия должна быть вида 1.6.4")
+    if latest and ver(version) <= ver(latest):
+        sys.exit(f"v{version} не новее последнего релиза v{latest} — программы людей не увидят обновление.")
+    if version != cur:
+        (APP_DIR / "VERSION").write_text(version + "\n")
+        print(f"VERSION: {cur} → {version}")
+
+    # 2. всё ли отправлено на GitHub (тег встанет на то, что уже лежит там)
+    branch = api(f"repos/{repo}").get("default_branch", "main")
+    git = _git_path()
+    while True:
+        print(line)
+        print("Открой GitHub Desktop → Commit to main → Push origin.  Потом вернись сюда и нажми Enter.")
+        input()
+        remote = api(f"repos/{repo}/contents/VERSION?ref={branch}")
+        remote_v = base64.b64decode(remote.get("content", "")).decode().strip()
+        remote_sha = api(f"repos/{repo}/commits/{branch}")["sha"]
+        problems = []
+        if remote_v != version:
+            problems.append(f"на GitHub в VERSION ещё {remote_v}, а должно быть {version}")
+        if git:
+            dirty = _run([git, "status", "--porcelain"], check=False)
+            if dirty:
+                problems.append("есть изменения, которые не закоммичены:\n      " +
+                                "\n      ".join(dirty.splitlines()[:12]))
+            head = _run([git, "rev-parse", "HEAD"], check=False)
+            if head and head != remote_sha:
+                problems.append("последний коммит ещё не отправлен (Push origin)")
+        if not problems:
+            break
+        print("Не готово:\n  - " + "\n  - ".join(problems))
+
+    # 3. zip и подпись (пароль — один раз на весь выпуск)
+    files = sorted(p.name for p in APP_DIR.iterdir()
+                   if p.is_file() and INCLUDE.match(p.name) and p.name not in EXCLUDE)
+    print(line)
+    print("В релиз (zip) попадут файлы:\n   " + "\n   ".join(files))
+    if _ask("Всё верно, ничего личного? [y/N] ").lower() not in ("y", "д", "да", "yes"):
+        sys.exit("Отменено, ничего не опубликовано.")
+    key = _load_key()
+    out, sig, _ = _build_zip(key, version)
+    notes = _ask("Что нового — одна строка для страницы релиза [Enter — пропустить]: ", "Обновление")
+
+    # 4. релиз
+    tag = f"v{version}"
+    print(f"Публикую релиз {tag}…")
+    _run([gh, "release", "create", tag, str(out), str(sig), "--repo", repo, "--target", remote_sha,
+          "--title", tag, "--notes", notes, "--latest"])
+
+    # 5. ждём установщик, который соберёт GitHub, и подписываем его
+    setup = f"PoE2RitualPricer-Setup-{version}.exe"
+    print("GitHub собирает установщик (обычно 2–5 минут)", end="", flush=True)
+    t0 = time.time()
+    while True:
+        time.sleep(15)
+        print(".", end="", flush=True)
+        names = [a["name"] for a in api(f"repos/{repo}/releases/tags/{tag}").get("assets", [])]
+        if setup in names:
+            break
+        bad = [n for n in names if n.startswith("PoE2RitualPricer-Setup-")]
+        if bad:
+            sys.exit(f"\nGitHub собрал {bad[0]}, а нужен {setup}: версия в коде не совпала. Напиши Claude.")
+        runs = json.loads(_run([gh, "run", "list", "--repo", repo, "--limit", "5",
+                                "--json", "displayTitle,status,conclusion"], check=False) or "[]")
+        if any(r.get("displayTitle") == tag and r.get("conclusion") == "failure" for r in runs):
+            sys.exit(f"\nСборка установщика на GitHub упала (вкладка Actions → {tag}). "
+                     "Пришли Claude скриншот ошибки.")
+        if time.time() - t0 > 20 * 60:
+            sys.exit("\nУстановщик не появился за 20 минут. Позже запусти release_3_sign_setup.bat.")
+    print(" готово")
+    tmp = DIST / "_setup"
+    tmp.mkdir(parents=True, exist_ok=True)
+    _run([gh, "release", "download", tag, "--repo", repo, "--pattern", setup, "--dir", str(tmp), "--clobber"])
+    data = (tmp / setup).read_bytes()
+    setup_sig = DIST / (setup + ".sig")
+    setup_sig.write_text(base64.b64encode(key.sign(data)).decode() + "\n")
+    (tmp / setup).unlink()
+    _run([gh, "release", "upload", tag, str(setup_sig), "--repo", repo, "--clobber"])
+    print(line)
+    print(f"ГОТОВО: релиз {tag} опубликован и подписан.")
+    print(f"   https://github.com/{repo}/releases/tag/{tag}")
+    print("Установленные программы предложат обновиться сами.")
+    print(line)
+
 if __name__ == "__main__":
-    {"keygen": keygen, "build": build, "sign-setup": sign_setup}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: print(__doc__))()
+    {"keygen": keygen, "build": build, "sign-setup": sign_setup, "publish": publish}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: print(__doc__))()

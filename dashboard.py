@@ -1283,9 +1283,12 @@ class Dashboard:
         self.show_conf = tk.BooleanVar(value=self.cfg.get("show_confidence", True))
         self.read_stacks = tk.BooleanVar(value=self.cfg.get("read_stacks", True))
         self.expedition = tk.BooleanVar(value=self.cfg.get("expedition", True))
+        self.rumours = tk.BooleanVar(value=self.cfg.get("rumours", True))
         for var, text in ((self.read_stacks, tr("Учитывать количество в стопке: «×5 1.2 div» — цена всей стопки")),
                           (self.expedition, tr("Экспедиция: цены справа от рецептов в окне Runeshape Combinations "
                                                "(в режиме «Всегда» — сами, иначе по клавише цен)")),
+                          (self.rumours, tr("Экспедиция: оценка слухов острова в окне логбука Uncharted Waters "
+                                            "(Cold as ice… → A+ Old Expedition)")),
                           (self.glow, tr("Мягкое свечение рамок")),
                           (self.pulse, tr("Пульсация золотой рамки у джекпота")),
                           (self.scan_status, tr("Плашка «Считаю цены…» под окном, пока ищутся цены — видно, что программа работает")),
@@ -1323,6 +1326,7 @@ class Dashboard:
         self.cfg["overlay_glow"] = bool(self.glow.get())
         self.cfg["read_stacks"] = bool(self.read_stacks.get())
         self.cfg["expedition"] = bool(self.expedition.get())
+        self.cfg["rumours"] = bool(self.rumours.get())
         self.cfg["jackpot_pulse"] = bool(self.pulse.get())
         self.cfg["scan_status"] = bool(self.scan_status.get())
         self.cfg["defer_hint"] = bool(self.defer_hint.get())

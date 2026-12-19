@@ -17,6 +17,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check tag matches VERSION
+        shell: pwsh
+        run: |
+          $v = (Get-Content VERSION).Trim()
+          $t = "${{ github.event.release.tag_name }}"
+          if ($t -and $t.TrimStart('v','V') -ne $v) {
+            Write-Error "Тег релиза $t не совпадает с файлом VERSION ($v). Поменяй VERSION на $($t.TrimStart('v','V')), сделай Commit + Push и создай релиз заново."
+            exit 1
+          }
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

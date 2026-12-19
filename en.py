@@ -390,4 +390,9 @@ EN = {
     'Скачиваю и проверяю подпись установщика…': 'Downloading the installer and checking its signature…',
     'Верисий и сплавы': 'Verisium & Alloys',
     'Кузнечные и кровавые метки': 'Forgemarks & Bloodmarks',
+    'Цены устарели': 'Prices are outdated',
+    'Последнее обновление — {when}. poe.ninja не отвечает, цены могут быть неточными.': "Last update: {when}. poe.ninja isn't responding, prices may be inaccurate.",
+    'Обновить': 'Refresh',
+    'давно': 'a long time ago',
+    'Экспедиция: оценка слухов острова в окне логбука Uncharted Waters (Cold as ice… → A+ Old Expedition)': 'Expedition: island rumour ratings in the logbook window Uncharted Waters (Cold as ice… → A+ Old Expedition)',
 }

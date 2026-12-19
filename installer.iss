@@ -38,6 +38,10 @@ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: desktopicon
 
+[InstallDelete]
+; поверх старой версии: убираем её библиотеки целиком, чтобы не оставалось лишних файлов (настройки лежат в AppData и не трогаются)
+Type: filesandordirs; Name: "{app}\_internal"
+
 [Run]
 Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
 ; автообновление ставит установщик тихо (/VERYSILENT) — после этого программа запускается сама
