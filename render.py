@@ -125,7 +125,7 @@ class Scene:
         pw = tw + ew + pad * 2
         x0 = int(cx) if anchor == "left" else int(cx - pw) if anchor == "right" else int(cx - pw / 2)
         x0 = max(2, min(x0, int(self.w - pw - 2)))        # ценник у края экрана не обрезается
-        y0 = int(y - ph) if anchor == "bottom" else int(y - ph / 2) if anchor in ("left", "right") else int(y)
+        y0 = int(y - ph) if anchor == "bottom" else int(y - ph / 2) if anchor in ("left", "right", "mid") else int(y)
         y0 = max(2, min(y0, self.h - ph - 2))
         bg_a = int(255 * self.style.get("label_alpha", 0.82))
         # тень
@@ -383,6 +383,9 @@ def _badge(sc, r, ox, oy, col, style):
     size = max(8, round((style.get("label_font_size") or 13) * style.get("scale", 1.0)))
     y = oy + r["y"]
     pill_col = "#8A8F99" if r.get("noprice") else col
+    if r.get("center"):                      # плашка по центру (оценка таблички под тултипом)
+        sc.pill(ox + r["x"], y, r["text"], pill_col, size + 1, anchor="mid")
+        return
     if "xmin" in r:
         xr, xmin = ox + r["x"], ox + r["xmin"]
         small = max(8, size - 2)

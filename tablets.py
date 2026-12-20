@@ -1,0 +1,199 @@
+"""Таблички (Precursor Tablets): по тултипу игры узнаём тип таблички и её моды и оцениваем цену
+по таблице «тип → ценные сочетания модов». Таблица собрана с трейда (лига Conquerors of Wraeclast,
+20.12.2026: самые дешёвые лоты с мгновенным выкупом). Свою можно положить в tablets.json в папке
+настроек — она заменит встроенную.
+
+Как работает в игре: курсор замер на предмете → снимаем область вокруг курсора, распознаём текст
+тултипа; если это табличка — рядом с тултипом плашка «★ ДЖЕКПОТ ~20 div» / «обычная ~1 vaal».
+Ничего не нажимаем за игрока — только смотрим на экран.
+"""
+import difflib
+import json
+import re
+
+TYPES = ["Expedition", "Breach", "Delirium", "Ritual", "Abyss", "Temple", "Irradiated", "Overseer"]
+# по строке-импликиту, если заголовок не прочитался
+IMPLICIT_TYPE = [("kalguuran expedition", "Expedition"), ("otherworldy breach", "Breach"),
+                 ("otherworldly breach", "Breach"), ("mirror of delirium", "Delirium"),
+                 ("ritual altars", "Ritual"), ("abyss", "Abyss"), ("vaal beacon", "Temple"),
+                 ("adds irradiated", "Irradiated"), ("map boss", "Overseer")]
+
+# мод → ключевая фраза в тексте мода (сравниваем по буквам, без цифр и знаков)
+MODS = {
+    "remnants": "surpassing chance to contain an additional verisium remnant",
+    "undertaking": "map has additional random modifier",
+    "ancient_fiends": "verisium remnants have chance to add an additional runic modifier",
+    "brimming": "increased number of rare monsters",
+    "challengers": "monsters have increased effectiveness",
+    "champions": "additional rare monsters are spawned from abysses",
+    "crystal": "chance to gain an additional crystal from vaal beacons",
+    "abounding": "map has increased monster rarity",
+    "simulacrum": "increased stack size of simulacrum splinters",
+    "collectors": "increased rarity of items found in map",
+    "cartographer": "increased quantity of waystones found in map",
+    "elevated": "increased experience gain in map",
+    "omens": "ritual favours in map have increased chance to be omens",
+    "dogma": "rerolling favours at ritual altars in map costs",
+    "hoards": "increased quantity of items dropped by map bosses",
+    "treasure": "buried strongbox",
+    "preservation": "additional boss encased in ice",
+    "knowledge": "quantity of expedition logbooks",
+}
+NAMES = {"remnants": "of Remnants", "undertaking": "of Undertaking", "ancient_fiends": "of Ancient Fiends",
+         "brimming": "Brimming", "challengers": "Challenger's", "champions": "of Champions",
+         "crystal": "Vaal Crystal", "abounding": "Abounding", "simulacrum": "of the Simulacrum",
+         "collectors": "Collector's", "cartographer": "of the Cartographer", "elevated": "Elevated",
+         "omens": "of Omens", "dogma": "of the Dogma", "hoards": "of Hoards", "treasure": "of Treasure",
+         "preservation": "of Preservation", "knowledge": "of Knowledge"}
+
+# тип → [(нужные моды, цена от, цена до — в divine)]; берётся самое дорогое подходящее сочетание.
+# Пустая запись () — цена таблички без ценных модов.
+RULES = {
+    "Expedition": [(("remnants", "undertaking"), 19, 25), (("remnants", "ancient_fiends"), 5, 7),
+                   (("remnants", "brimming"), 0.6, 1.0), (("remnants",), 0.12, 0.3),
+                   (("undertaking",), 0.12, 0.16), ((), 0.017, 0.035)],
+    "Abyss": [(("undertaking", "challengers"), 1, 3), (("undertaking", "champions"), 0.6, 1.6),
+              (("champions",), 0.12, 0.16), (("brimming",), 0.15, 0.16), ((), 0.4, 0.4)],
+    "Temple": [(("crystal", "undertaking"), 1.2, 2.4), (("crystal", "abounding"), 0.6, 1.2),
+               (("crystal",), 0.4, 0.5), (("undertaking", "abounding"), 0.12, 0.2), ((), 0.05, 0.05)],
+    "Delirium": [(("simulacrum", "undertaking"), 1.3, 2.0), (("collectors", "undertaking"), 1.3, 1.6),
+                 ((), 0.45, 0.5)],
+    "Irradiated": [(("undertaking", "cartographer"), 1.0, 1.5), (("undertaking", "elevated"), 0.8, 1.3),
+                   (("undertaking",), 0.8, 1.3), ((), 0.17, 0.19)],
+    "Overseer": [(("undertaking", "challengers"), 0.6, 1.0), (("undertaking", "hoards"), 0.4, 0.6),
+                 ((), 0.04, 0.04)],
+    "Ritual": [(("omens", "undertaking"), 0.4, 0.5), (("omens", "dogma"), 0.2, 0.3), ((), 0.24, 0.25)],
+    "Breach": [(("undertaking", "challengers"), 0.3, 0.4), (("undertaking",), 0.16, 0.2), ((), 0.07, 0.1)],
+}
+DATA_DATE = "20.12.2026"
+# пороги оценки (в divine) — для цвета плашки
+JACKPOT, GOOD, MID = 1.0, 0.3, 0.1   # div: джекпот от 1 div (середина диапазона)
+
+
+def _load_rules():
+    try:
+        from paths import APP_DIR
+        f = APP_DIR / "tablets.json"
+        if f.exists():
+            d = json.loads(f.read_text("utf-8"))
+            rules = {t: [(tuple(k), float(lo), float(hi)) for k, lo, hi in v] for t, v in d["rules"].items()}
+            return rules, d.get("date", "?")
+    except Exception:
+        pass
+    return RULES, DATA_DATE
+
+
+def letters(s):
+    return re.sub(r"[^a-z]+", "", s.lower())
+
+
+_PHRASES = {k: letters(v) for k, v in MODS.items()}
+
+
+def _has(line_l, phrase_l):
+    if phrase_l in line_l:
+        return True
+    if len(line_l) < len(phrase_l) * 0.7:
+        return False
+    m = difflib.SequenceMatcher(None, line_l, phrase_l, autojunk=False)
+    return sum(b.size for b in m.get_matching_blocks()) >= 0.88 * len(phrase_l)
+
+
+def parse(lines):
+    """Строки тултипа → {'type', 'mods': [ключи], 'header'} или None, если это не табличка."""
+    joined = " ".join(lines).lower()
+    # тултип таблички: строка «Can be used in a personal Map Device…» или «Tablet» в заголовке
+    comp = letters(joined)
+    if not ("personalmapdevice" in comp or ("tablet" in comp and ("remaining" in comp or "addmodifiers" in comp))):
+        return None
+    ttype = None
+    for L in lines:
+        m = re.search(r"(expedition|breach|delirium|ritual|abyss|temple|irradiated|overseer|precursor)\s*tab[l1i]et",
+                      L.lower())
+        if m:
+            ttype = m.group(1).title()
+            break
+    if not ttype:
+        for key, t in IMPLICIT_TYPE:
+            if key in joined:
+                ttype = t
+                break
+    if ttype == "Precursor":
+        ttype = "Irradiated"
+    if not ttype:
+        return None
+    mods = []
+    for L in lines:
+        ll = letters(L)
+        if len(ll) < 12:
+            continue
+        for k, ph in _PHRASES.items():
+            if k not in mods and _has(ll, ph):
+                mods.append(k)
+    # «challengers» не путаем с «Rare Breach Monsters … Effectiveness»
+    if "challengers" in mods and not any(re.search(r"^monsters have", L.strip().lower()) for L in lines):
+        mods.remove("challengers")
+    return {"type": ttype, "mods": mods}
+
+
+def evaluate(info):
+    """→ {'tier', 'lo', 'hi', 'combo': [ключи], 'date'}: самое дорогое сочетание из таблицы."""
+    rules, date = _load_rules()
+    best = None
+    for keys, lo, hi in rules.get(info["type"], []):
+        if all(k in info["mods"] for k in keys) and (best is None or hi > best[2]):
+            best = (keys, lo, hi)
+    if best is None:
+        return None
+    keys, lo, hi = best
+    mid = (lo + hi) / 2
+    tier = "jackpot" if mid >= JACKPOT else "good" if mid >= GOOD else "mid" if mid >= MID else "trash"
+    return {"tier": tier, "lo": lo, "hi": hi, "combo": list(keys), "date": date}
+
+
+def label(info, ev, fmt):
+    """Текст плашки: «★ ДЖЕКПОТ 19–25 div · of Remnants + of Undertaking»."""
+    price = fmt(ev["lo"]) if abs(ev["hi"] - ev["lo"]) < 1e-9 else f"{fmt(ev['lo'])}–{fmt(ev['hi'])}"
+    from i18n import tr
+    word = {"jackpot": tr("★ ДЖЕКПОТ"), "good": tr("хорошая"), "mid": tr("средняя"),
+            "trash": tr("обычная")}[ev["tier"]]
+    combo = " + ".join(NAMES.get(k, k) for k in ev["combo"])
+    return f"{word} · ~{price}" + (f" · {combo}" if combo else "")
+
+
+def read(region_bgr, ocr=None, scale=1.5):
+    """Тултип таблички на снимке области вокруг курсора → (info, ev, box) или None.
+    box — рамка текста тултипа (x0, y0, x1, y1) в координатах снимка."""
+    import cv2
+    import numpy as np
+    if ocr is None:
+        from expedition import win_ocr_lines as ocr
+    g = cv2.cvtColor(region_bgr, cv2.COLOR_BGR2GRAY)
+    if scale != 1:
+        g = cv2.resize(g, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    lines = ocr(np.ascontiguousarray(g))
+    info = parse([L["text"] for L in lines])
+    if not info:
+        return None
+    ev = evaluate(info)
+    if not ev:
+        return None
+    # рамка тултипа: строки от заголовка («… Tablet») до «… to a Map.» — по словам этих строк
+    keep = []
+    started = False
+    lines = sorted((L for L in lines if len(letters(L["text"])) >= 6), key=lambda L: min(w["y"] for w in L["words"]))
+    for L in lines:
+        t = letters(L["text"])
+        if not started and ("tablet" in t or "adds" in t):
+            started = True
+        if started:
+            keep.append(L)
+            if "addmodifiers" in t or "modifierstoamap" in t or "personalmap" in t or "mapdevice" in t:
+                break
+    keep = keep or lines
+    xs0 = [w["x"] for L in keep for w in L["words"]]
+    ys0 = [w["y"] for L in keep for w in L["words"]]
+    xs1 = [w["x"] + w["w"] for L in keep for w in L["words"]]
+    ys1 = [w["y"] + w["h"] for L in keep for w in L["words"]]
+    box = tuple(int(v / scale) for v in (min(xs0), min(ys0), max(xs1), max(ys1)))
+    return info, ev, box

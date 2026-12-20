@@ -73,7 +73,8 @@ DEFAULT_CONFIG = {
     "price_currency": "chaos",   # в чём писать цены: chaos / exalted / divine
     "read_stacks": True,         # читать число в стопке и умножать цену
     "expedition": True,          # прайсчек Экспедиции: окно рецептов Runeshape Combinations
-    "rumours": True,             # Экспедиция: оценка слухов острова в окне Uncharted Waters (логбук)
+    "rumours": True,
+    "tablets": True,             # таблички: оценка по тултипу при наведении (тайник, инвентарь)             # Экспедиция: оценка слухов острова в окне Uncharted Waters (логбук)
     "colors": {"jackpot": "#FFC832", "good": "#35E07A", "mid": "#8AB4F8", "trash": "#FF5050"},
     "label_font_size": 0,        # 0 — подбирается по размеру клетки
     "label_position": "inside",  # inside — внизу предмета, below — под предметом
@@ -268,6 +269,7 @@ class App:
         threading.Thread(target=self._watch_loop, daemon=True).start()
         threading.Thread(target=self._exp_loop, daemon=True).start()
         threading.Thread(target=self._exp_track, daemon=True).start()
+        threading.Thread(target=self._tab_loop, daemon=True).start()
         self._hook_keys()
         import status
         status.check_stacks_async()
@@ -532,6 +534,18 @@ class App:
                     self._exp_force = True
                 elif kind == "exp_hide":
                     self._exp_hide()
+                elif kind == "tab_show":                    # оценка таблички у тултипа
+                    if not self.shown_hits and not getattr(self, "exp_shown", False):
+                        try:
+                            self.overlay.show_results(ev[1], ev[2], None, 0, dict(self.cfg, _grid=None))
+                            self.tab_shown = True
+                        except Exception:
+                            log.exception("Оценка таблички не показалась")
+                elif kind == "tab_hide":
+                    if getattr(self, "tab_shown", False) and not self.shown_hits \
+                            and not getattr(self, "exp_shown", False):
+                        self.overlay.hide()
+                    self.tab_shown = False
                 elif kind == "hide":
                     if getattr(self, "exp_shown", False) and not self.shown_hits:
                         self._exp_hide(user=True)
@@ -852,6 +866,74 @@ class App:
         if user:
             self._exp_user_hidden = True      # спрятал сам — не показываем снова, пока окно не закроется
 
+    def _tab_loop(self):
+        """Таблички: курсор замер у края экрана (там тайник и инвентарь) — читаем тултип вокруг курсора.
+        Это табличка — рядом с тултипом плашка с оценкой. Ничего не нажимаем, только смотрим на экран."""
+        import ctypes
+        import mss
+        import numpy as np
+        import tablets as T
+
+        class PT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+        pt = PT()
+        last, still_since, done_at, shown_at = None, 0.0, None, None
+        sct = None
+        while True:
+            time.sleep(0.1)
+            try:
+                if (not self.cfg.get("tablets", True) or sys.platform != "win32"
+                        or self.shown_hits or getattr(self, "exp_shown", False) or not self.db):
+                    continue
+                if not ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+                    continue
+                pos = (pt.x, pt.y)
+                now = time.time()
+                if pos != last:
+                    if shown_at and (abs(pos[0] - shown_at[0]) > 25 or abs(pos[1] - shown_at[1]) > 25):
+                        self.q.put(("tab_hide",))
+                        shown_at = None
+                    last, still_since = pos, now
+                    continue
+                if now - still_since < 0.3 or done_at == pos:
+                    continue
+                done_at = pos
+                if sct is None:
+                    sct = mss.mss()
+                mon = next((m for m in sct.monitors[1:] if m["left"] <= pos[0] < m["left"] + m["width"]
+                            and m["top"] <= pos[1] < m["top"] + m["height"]), sct.monitors[1])
+                W = mon["width"]
+                rel = (pos[0] - mon["left"]) / W
+                if 0.36 < rel < 0.64:                      # середина экрана — там бой, не тайник
+                    continue
+                x0 = max(mon["left"], pos[0] - int(0.45 * W))
+                x1 = min(mon["left"] + W, pos[0] + int(0.45 * W))
+                y0 = max(mon["top"], pos[1] - int(0.62 * mon["height"]))
+                y1 = min(mon["top"] + mon["height"], pos[1] + int(0.25 * mon["height"]))
+                img = np.ascontiguousarray(np.array(sct.grab({"left": x0, "top": y0, "width": x1 - x0,
+                                                               "height": y1 - y0}))[:, :, :3])
+                r = T.read(img, scale=1.5 if mon["height"] <= 1200 else 1.0)
+                if not r:
+                    if shown_at:
+                        self.q.put(("tab_hide",))
+                        shown_at = None
+                    continue
+                info, evl, (bx0, by0, bx1, by1) = r
+                text = T.label(info, evl, self.db.fmt)
+                log.info("[табличка] %s: %s", info["type"], text)
+                s = mon["height"] / 1080
+                cx, cy = x0 + (bx0 + bx1) / 2, y0 + by1 + 30 * s
+                region = [int(cx - 260 * s), int(cy - 20 * s), int(520 * s), int(40 * s)]
+                res = [{"x": 260 * s, "y": 20 * s, "w": 1, "h": 1, "score": 1.0, "badge": True, "name": info["type"],
+                        "value": 0.0, "tier": evl["tier"], "text": text, "trend": None, "lowconf": False,
+                        "defer": False, "mythic": False, "center": True}]
+                self.q.put(("tab_show", region, res))
+                shown_at = pos
+            except Exception:
+                log.exception("Таблички")
+                sct = None
+                time.sleep(1)
+
     def _exp_apply_scroll(self):
         if not getattr(self, "exp_shown", False) or self.shown_hits:
             return
@@ -1160,6 +1242,7 @@ class App:
                 g = self._measure_cell(frame, screen_h)
                 if not g:                                 # окна нет — просто играем
                     self._window_seen = self._user_hidden = False
+                    self._foreign = False
                     self.last_frame = small
                     self._grid_since = 0
                     continue
@@ -1171,12 +1254,25 @@ class App:
                     # сетка есть, но чья? торговец и тайник выглядят так же — проверяем метки ритуала
                     if not self._is_ritual():
                         self._window_seen = True               # это не ритуал — пока окно открыто, не трогаем
+                        self._foreign = True
                         self.last_frame = small
                         continue
                     self._window_seen = True
+                    self._foreign = False
                     self.need_baseline = False
                     self._scan("auto")
                     continue
+            if mode == "always" and not self.shown_hits and getattr(self, "_foreign", False):
+                # открыт тайник / торговец с такой же сеткой: не сканируем на каждое изменение в нём.
+                # Окно сильно поменялось и замерло — вдруг вместо него уже ритуал: проверяем метки ещё раз
+                if (stable and self.last_frame is not None
+                        and self._cell_diff(small, self.last_frame, mask) >= 8.0):
+                    self.last_frame = small
+                    if self._is_ritual():
+                        self._foreign = False
+                        self.need_baseline = False
+                        self._scan("auto")
+                continue
             if not stable:
                 continue
             if self.need_baseline:                    # запоминаем кадр, ничего не сканируя
@@ -1187,6 +1283,12 @@ class App:
             if not self.shown_hits:
                 # окно ритуала закрыто (сетки не видно) — тяжёлый скан не запускаем, просто играем
                 if not self._measure_cell(frame, screen_h):
+                    self.last_frame = small
+                    continue
+                # сетка есть, но цен на экране нет: перед сканом ещё раз убеждаемся, что это ритуал,
+                # а не тайник или торговец (у них такая же сетка)
+                if not self._is_ritual():
+                    self._foreign = True
                     self.last_frame = small
                     continue
             self._scan("auto")
@@ -1304,6 +1406,7 @@ class App:
                     hits += dfound
                 if self.cfg.get("read_stacks", True):
                     self._read_stacks(frame, hits, cell)
+                self._read_tiers(frame, hits)
             if source == "debug":
                 self._dump_debug(frame, grid, cell, hits)
             self.last_frame = self._small(frame)
@@ -1384,6 +1487,21 @@ class App:
                     cache.clear()
             if cache[key]:
                 h["count"] = cache[key]
+
+    def _read_tiers(self, frame, hits):
+        """Chaos / Greater / Perfect (и Exalted, Regal): картинка одна, игра пишет внизу I / II / III.
+        Нашли цифру — ставим цену именно этого орба вместо диапазона «?»."""
+        import tiermark
+        for h in hits:
+            tiers = h["entry"].get("tiers")
+            if not tiers:
+                continue
+            c = frame[max(0, h["y"]):h["y"] + h["h"], max(0, h["x"]):h["x"] + h["w"]]
+            n = tiermark.count(c)
+            h["tier_mark"] = n
+            e = tiers.get(n) or tiers.get(str(n)) if n else None
+            if e:
+                h["entry"] = {**e, "_art": h["entry"].get("_art")}
 
     def _remember_grid(self, grid, hits=None):
         """Где внутри области лежит сетка 12×10 (левый край, верх, клетка) — по ней надпись под окном
@@ -1482,6 +1600,9 @@ class App:
             c = frame[max(0, h["y"]):h["y"] + h["h"], max(0, h["x"]):h["x"] + h["w"]]
             cv2.imwrite(str(d / f"{stamp}_stack{n}_{h.get('count') or 1}.png"),
                         c[: max(4, int(c.shape[0] * 0.36)), : max(4, int(c.shape[1] * 0.62))])
+        for n, h in enumerate(x for x in hits if x["entry"].get("tiers") or "tier_mark" in x):  # цифра I/II/III
+            c = frame[max(0, h["y"]):h["y"] + h["h"], max(0, h["x"]):h["x"] + h["w"]]
+            cv2.imwrite(str(d / f"{stamp}_tier{n}_{h.get('tier_mark')}.png"), c)
         (d / f"{stamp}_hits.txt").write_text("\n".join(lines), "utf-8")
         log.info("Отладка сохранена: debug/%s_*", stamp)
 

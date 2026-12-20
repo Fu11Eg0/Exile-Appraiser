@@ -395,4 +395,9 @@ EN = {
     'Обновить': 'Refresh',
     'давно': 'a long time ago',
     'Экспедиция: оценка слухов острова в окне логбука Uncharted Waters (Cold as ice… → A+ Old Expedition)': 'Expedition: island rumour ratings in the logbook window Uncharted Waters (Cold as ice… → A+ Old Expedition)',
+    '★ ДЖЕКПОТ': '★ JACKPOT',
+    'хорошая': 'good',
+    'средняя': 'average',
+    'обычная': 'common',
+    'Таблички: оценка при наведении — под тултипом «джекпот / хорошая / обычная» и примерная цена': 'Tablets: rating on hover — under the tooltip «jackpot / good / common» and an approximate price',
 }

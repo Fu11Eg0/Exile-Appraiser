@@ -52,6 +52,18 @@ def art_key(url: str) -> str:
         return url.split("?")[0].rsplit("/", 1)[-1]
 
 
+def tier_entries(group: list[dict], base: str) -> dict | None:
+    """Chaos / Greater Chaos / Perfect Chaos: картинка одна, но игра пишет внизу I / II / III.
+    → {1: обычный, 2: Greater, 3: Perfect} (или None, если группа не такая)."""
+    by = {e["name"]: e for e in group}
+    out = {}
+    for n, pref in ((1, ""), (2, "Greater "), (3, "Perfect ")):
+        e = by.get(pref + base)
+        if e:
+            out[n] = e
+    return out if len(out) >= 2 and len(out) == len(by) else None
+
+
 def merge_same_art(entries: list[dict]) -> list[dict]:
     """Предметы с одинаковой картинкой (Exalted / Greater / Perfect Exalted, камни разных уровней)
     на экране не различить — объединяем в одну запись с диапазоном цен."""
@@ -72,6 +84,7 @@ def merge_same_art(entries: list[dict]) -> list[dict]:
                     "value": g[0]["value"],               # цвет рамки — по самому дешёвому варианту
                     "min": min(e["min"] for e in g), "max": max(e["max"] for e in g),
                     "ambiguous": len(names) > 1, "variants": names,
+                    "tiers": tier_entries(g, base),
                     "trend": None, "listings": None, "_art": key})
     return out
 
@@ -126,7 +139,10 @@ class Matcher:
             return 108 if near(w, 108) and near(h, 108) else 47
         for t in self.templates:
             h, w = t.rgba.shape[:2]
-            b = base_of(w, h)
+            # валюта, омены, руны и прочие из обменника рисуются на poe.ninja по 108 px на клетку,
+            # но бывают и меньше (Orb of Annulment — 80 px). Раньше 80 px считалось «2 клетки
+            # по 47 px», шаблон делался 2x2 и анмуль в окне ритуала не находился никогда
+            b = 108 if t.entry.get("kind") == "exchange" else base_of(w, h)
             t.cw = max(1, round(w / b))
             t.ch = max(1, round(h / b))
             dims = declared_size(t.entry.get("icon") or "")
