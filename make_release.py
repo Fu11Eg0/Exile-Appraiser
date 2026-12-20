@@ -21,7 +21,7 @@ KEY_DIR = Path.home() / ".poe2pricer"
 PRIV = KEY_DIR / "signing_key"
 PUB = APP_DIR / "update_key.pub"
 DIST = APP_DIR / "dist"
-INCLUDE = re.compile(r"^[\w\-]+\.(py|bat|md|txt|png)$|^VERSION$|^update_key\.pub$|^LICENSE$")
+INCLUDE = re.compile(r"^[\w\-]+\.(py|bat|md|txt|png)$|^VERSION$|^update_key\.pub$|^LICENSE$|^tablets_market_default\.json$")
 EXCLUDE = {"config.json", "app.log", "selftest_report.txt", "icon.ico"}
 
 

@@ -40,7 +40,7 @@ MAX_SIZE = 50 * 1024 * 1024
 MAX_SETUP = 400 * 1024 * 1024      # установщик со всеми библиотеками заметно больше архива
 SETUP_RE = re.compile(r"^PoE2RitualPricer-Setup-[\d.]+\.exe$")
 # Какие файлы можно заменить обновлением (всё остальное в архиве игнорируется)
-ALLOWED_FILES = re.compile(r"^[\w\-]+\.(py|bat|md|txt|png)$|^VERSION$|^update_key\.pub$|^LICENSE$")
+ALLOWED_FILES = re.compile(r"^[\w\-]+\.(py|bat|md|txt|png)$|^VERSION$|^update_key\.pub$|^LICENSE$|^tablets_market_default\.json$")
 NEVER_TOUCH = {"config.json", "app.log", "selftest_report.txt"}
 REPO_RE = re.compile(r"^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+$")
 HEADERS = {"User-Agent": "PoE2RitualPricer-updater", "Accept": "application/vnd.github+json"}

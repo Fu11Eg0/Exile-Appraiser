@@ -38,13 +38,14 @@ MODS = {
     "treasure": "buried strongbox",
     "preservation": "additional boss encased in ice",
     "knowledge": "quantity of expedition logbooks",
+    "azmeri": "map contains additional azmeri spirit",
 }
 NAMES = {"remnants": "of Remnants", "undertaking": "of Undertaking", "ancient_fiends": "of Ancient Fiends",
          "brimming": "Brimming", "challengers": "Challenger's", "champions": "of Champions",
          "crystal": "Vaal Crystal", "abounding": "Abounding", "simulacrum": "of the Simulacrum",
          "collectors": "Collector's", "cartographer": "of the Cartographer", "elevated": "Elevated",
          "omens": "of Omens", "dogma": "of the Dogma", "hoards": "of Hoards", "treasure": "of Treasure",
-         "preservation": "of Preservation", "knowledge": "of Knowledge"}
+         "preservation": "of Preservation", "knowledge": "of Knowledge", "azmeri": "Azmeri Spirit"}
 
 # тип → [(нужные моды, цена от, цена до — в divine)]; берётся самое дорогое подходящее сочетание.
 # Пустая запись () — цена таблички без ценных модов.
@@ -54,25 +55,31 @@ RULES = {
                    (("undertaking",), 0.12, 0.16), ((), 0.017, 0.035)],
     "Abyss": [(("undertaking", "challengers"), 1, 3), (("undertaking", "champions"), 0.6, 1.6),
               (("champions",), 0.12, 0.16), (("brimming",), 0.15, 0.16), ((), 0.4, 0.4)],
-    "Temple": [(("crystal", "undertaking"), 1.2, 2.4), (("crystal", "abounding"), 0.6, 1.2),
+    # рарные 4 мода (Crystal + Waystones + Effectiveness + Rarity): 12 лотов, от 1 div, в основном 2 div;
+    # Crystal + Waystones: 253 лота, 16c–32c, дальше 1 div (21.12.2026)
+    "Temple": [(("crystal", "cartographer", "challengers", "abounding"), 1.0, 2.0),
+               (("crystal", "undertaking"), 1.2, 2.4), (("crystal", "cartographer"), 0.65, 1.3),
+               (("crystal", "challengers"), 0.5, 1.2), (("crystal", "abounding"), 0.6, 1.2),
                (("crystal",), 0.4, 0.5), (("undertaking", "abounding"), 0.12, 0.2), ((), 0.05, 0.05)],
     "Delirium": [(("simulacrum", "undertaking"), 1.3, 2.0), (("collectors", "undertaking"), 1.3, 1.6),
                  ((), 0.45, 0.5)],
     "Irradiated": [(("undertaking", "cartographer"), 1.0, 1.5), (("undertaking", "elevated"), 0.8, 1.3),
                    (("undertaking",), 0.8, 1.3), ((), 0.17, 0.19)],
+    # Azmeri Spirit: ~2000 лотов от 2–3c (отдельные лоты по 1–13 div — запрос продавца, а не рынок)
     "Overseer": [(("undertaking", "challengers"), 0.6, 1.0), (("undertaking", "hoards"), 0.4, 0.6),
+                 (("azmeri",), 0.08, 0.12),
                  ((), 0.04, 0.04)],
     "Ritual": [(("omens", "undertaking"), 0.4, 0.5), (("omens", "dogma"), 0.2, 0.3), ((), 0.24, 0.25)],
     "Breach": [(("undertaking", "challengers"), 0.3, 0.4), (("undertaking",), 0.16, 0.2), ((), 0.07, 0.1)],
 }
-DATA_DATE = "20.12.2026"
+DATA_DATE = "21.12.2026"
 # пороги оценки (в divine) — для цвета плашки
 JACKPOT, GOOD, MID = 1.0, 0.3, 0.1   # div: джекпот от 1 div (середина диапазона)
 
 
 def _load_rules():
     try:
-        from paths import APP_DIR
+        from paths import DATA_DIR as APP_DIR
         f = APP_DIR / "tablets.json"
         if f.exists():
             d = json.loads(f.read_text("utf-8"))
@@ -122,7 +129,7 @@ def parse(lines):
         ttype = "Irradiated"
     if not ttype:
         return None
-    mods = []
+    mods, vals = [], {}
     for L in lines:
         ll = letters(L)
         if len(ll) < 12:
@@ -130,14 +137,35 @@ def parse(lines):
         for k, ph in _PHRASES.items():
             if k not in mods and _has(ll, ph):
                 mods.append(k)
+                m = re.search(r"\d+(?:\.\d+)?", L)
+                if m:                          # сила мода: «10% chance…», «38(30-40)%» → первое число
+                    vals[k] = float(m.group(0))
     # «challengers» не путаем с «Rare Breach Monsters … Effectiveness»
     if "challengers" in mods and not any(re.search(r"^monsters have", L.strip().lower()) for L in lines):
         mods.remove("challengers")
-    return {"type": ttype, "mods": mods}
+    return {"type": ttype, "mods": mods, "vals": {k: v for k, v in vals.items() if k in mods}}
 
 
-def evaluate(info):
-    """→ {'tier', 'lo', 'hi', 'combo': [ключи], 'date'}: самое дорогое сочетание из таблицы."""
+def tier_of(lo, hi, floor=False):
+    mid = lo if floor else (lo + hi) / 2
+    return "jackpot" if mid >= JACKPOT else "good" if mid >= GOOD else "mid" if mid >= MID else "trash"
+
+
+def evaluate(info, db=None):
+    """→ {'tier', 'lo', 'hi', 'combo': [ключи], 'date', …}. Сначала — по лотам с трейда (кнопка
+    «Обновить цены табличек»), с учётом силы мода; если их нет — по встроенной таблице."""
+    if db is not None:
+        try:
+            import tablet_market as M
+            from paths import DATA_DIR as APP_DIR
+            ev = M.evaluate(info, db, APP_DIR)
+            if ev:
+                ev["tier"] = tier_of(ev["lo"], ev["hi"], ev["from"])
+                ev["src"] = "trade"
+                return ev
+        except Exception:
+            import logging
+            logging.getLogger("poe2pricer").exception("Цены табличек с трейда")
     rules, date = _load_rules()
     best = None
     for keys, lo, hi in rules.get(info["type"], []):
@@ -146,22 +174,34 @@ def evaluate(info):
     if best is None:
         return None
     keys, lo, hi = best
-    mid = (lo + hi) / 2
-    tier = "jackpot" if mid >= JACKPOT else "good" if mid >= GOOD else "mid" if mid >= MID else "trash"
-    return {"tier": tier, "lo": lo, "hi": hi, "combo": list(keys), "date": date}
+    return {"tier": tier_of(lo, hi), "lo": lo, "hi": hi, "combo": list(keys), "date": date}
 
 
 def label(info, ev, fmt):
     """Текст плашки: «★ ДЖЕКПОТ 19–25 div · of Remnants + of Undertaking»."""
-    price = fmt(ev["lo"]) if abs(ev["hi"] - ev["lo"]) < 1e-9 else f"{fmt(ev['lo'])}–{fmt(ev['hi'])}"
     from i18n import tr
+    if ev.get("from"):
+        price = tr("от {p}").format(p=fmt(ev["lo"]))
+    elif fmt(ev["lo"]) == fmt(ev["hi"]):
+        price = fmt(ev["lo"])
+    else:
+        price = f"{fmt(ev['lo'])}–{fmt(ev['hi'])}"
     word = {"jackpot": tr("★ ДЖЕКПОТ"), "good": tr("хорошая"), "mid": tr("средняя"),
             "trash": tr("обычная")}[ev["tier"]]
-    combo = " + ".join(NAMES.get(k, k) for k in ev["combo"])
-    return f"{word} · ~{price}" + (f" · {combo}" if combo else "")
+    roll = ev.get("roll")
+    keys = list(ev["combo"])
+    if roll and roll[0] in keys:                       # главный мод — первым
+        keys.remove(roll[0])
+        keys.insert(0, roll[0])
+    parts = [NAMES.get(k, k) + (f" {roll[1]:g}%" if roll and roll[0] == k else "") for k in keys]
+    combo = " + ".join(parts) if len(parts) <= 2 else f"{parts[0]} +{len(parts) - 1}"   # плашка не резиновая
+    tail = f" · {combo}" if combo else ""
+    if ev.get("src") == "trade":
+        tail += " · " + tr("{n} лот.").format(n=ev["n"])
+    return f"{word} · ~{price}{tail}"
 
 
-def read(region_bgr, ocr=None, scale=1.5):
+def read(region_bgr, ocr=None, scale=1.5, db=None):
     """Тултип таблички на снимке области вокруг курсора → (info, ev, box) или None.
     box — рамка текста тултипа (x0, y0, x1, y1) в координатах снимка."""
     import cv2
@@ -175,7 +215,7 @@ def read(region_bgr, ocr=None, scale=1.5):
     info = parse([L["text"] for L in lines])
     if not info:
         return None
-    ev = evaluate(info)
+    ev = evaluate(info, db)
     if not ev:
         return None
     # рамка тултипа: строки от заголовка («… Tablet») до «… to a Map.» — по словам этих строк

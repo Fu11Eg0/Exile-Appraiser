@@ -275,6 +275,7 @@ class App:
         status.check_stacks_async()
         self.root.after(50, self._poll)
         self.root.after(1500, self._status_tick)
+        self.root.after(6000, self._tab_market_poll)      # скачанный файл с ценами табличек
 
     def _status_tick(self):
         """Раз в 5 секунд: цвет иконки в трее и индикаторы на главной странице панели."""
@@ -539,6 +540,14 @@ class App:
                         try:
                             self.overlay.show_results(ev[1], ev[2], None, 0, dict(self.cfg, _grid=None))
                             self.tab_shown = True
+                            # джекпот — звук, как в ритуале (одна и та же табличка подряд — один раз)
+                            r0 = ev[2][0]
+                            last = getattr(self, "_tab_jp", (None, 0.0))
+                            if r0.get("tier") == "jackpot" and (r0["text"] != last[0] or time.time() - last[1] > 5):
+                                self.play_jackpot()
+                            if r0.get("tier") == "jackpot":
+                                self._tab_jp = (r0["text"], time.time())
+                            self._tab_market_stale()
                         except Exception:
                             log.exception("Оценка таблички не показалась")
                 elif kind == "tab_hide":
@@ -661,6 +670,63 @@ class App:
         self.shown_hits = []
         self.watching = False
         self.need_baseline = True  # в режиме always не показывать снова, пока окно не изменится
+
+    # ---------- цены табличек с трейда ----------
+    def tablet_refresh(self):
+        """Кнопка «Обновить цены табличек»: скрипт — в буфер обмена, трейд — в браузере.
+        Поиски делает браузер игрока (программу трейд не пускает), файл приходит в «Загрузки»."""
+        import webbrowser
+        import tablet_market as M
+        import tablets as T
+        from urllib.parse import quote
+        league = (self.db.league if self.db else None) or self.cfg.get("league") or "Standard"
+        rules, _ = T._load_rules()
+        js = M.script(league, rules)
+        self.root.clipboard_clear()
+        self.root.clipboard_append(js)
+        self.root.update()
+        webbrowser.open(f"https://www.pathofexile.com/trade2/search/poe2/{quote(league)}")
+        self._tab_wait_until = time.time() + 45 * 60
+        log.info("Обновление цен табличек: скрипт скопирован, жду файл в «Загрузках»")
+        from toast import Toast
+        Toast(self.root, tr("Цены табличек: скрипт скопирован"),
+              tr("В открывшемся трейде нажми F12 → вкладка Console → Ctrl+V → Enter "
+                 "(Chrome в первый раз попросит набрать allow pasting). Поиски идут ~10 минут, "
+                 "потом браузер скачает файл — программа подхватит его сама."), seconds=40)
+
+    def _tab_market_poll(self):
+        import tablet_market as M
+        try:
+            got = M.check_downloads(APP_DIR)
+        except Exception:
+            log.exception("Цены табличек: импорт")
+            got = None
+        if got:
+            self._tab_wait_until = 0
+            from toast import Toast
+            Toast(self.root, tr("Цены табличек обновлены"),
+                  tr("Таблички теперь оцениваются по лотам с трейда — с учётом силы модов."), seconds=8)
+            try:
+                self.dashboard.refresh_tablets_info()
+            except Exception:
+                pass
+        waiting = time.time() < getattr(self, "_tab_wait_until", 0)
+        self.root.after(5000 if waiting else 60000, self._tab_market_poll)
+
+    def _tab_market_stale(self):
+        """Цен с трейда нет или им больше 3 дней — напоминаем (не чаще раза в сутки)."""
+        import tablet_market as M
+        d = M.load(APP_DIR)
+        if d and M.age_days(d) < M.STALE_DAYS:
+            return
+        if time.time() - float(self.cfg.get("_tab_stale_warned", 0) or 0) < 86400:
+            return
+        self.cfg["_tab_stale_warned"] = time.time()
+        self.save()
+        from toast import Toast
+        Toast(self.root, tr("Цены табличек — по встроенной таблице"),
+              tr("Чтобы считать точнее (по свежим лотам и силе модов), обнови цены с трейда."),
+              button=tr("Обновить"), on_click=self.tablet_refresh, seconds=12)
 
     def _warn_stale(self):
         """Цены давно не обновлялись (poe.ninja не отвечает) — предупреждаем, не чаще раза в 15 минут."""
@@ -912,7 +978,7 @@ class App:
                 y1 = min(mon["top"] + mon["height"], pos[1] + int(0.25 * mon["height"]))
                 img = np.ascontiguousarray(np.array(sct.grab({"left": x0, "top": y0, "width": x1 - x0,
                                                                "height": y1 - y0}))[:, :, :3])
-                r = T.read(img, scale=1.5 if mon["height"] <= 1200 else 1.0)
+                r = T.read(img, scale=1.5 if mon["height"] <= 1200 else 1.0, db=self.db)
                 if not r:
                     if shown_at:
                         self.q.put(("tab_hide",))

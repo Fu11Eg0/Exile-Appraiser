@@ -18,3 +18,6 @@ signing_key
 *.key
 build/
 *.spec
+# цены табличек с трейда, скачанные пользователем (встроенный снимок — tablets_market_default.json — публикуется)
+tablets_market.json
+poe2pricer_tablets*.json

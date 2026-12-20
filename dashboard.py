@@ -1301,6 +1301,21 @@ class Dashboard:
                           (self.show_conf, tr("? — мало лотов на рынке, цена может быть неточной"))):
             ttk.Checkbutton(c, text=text, variable=var, command=self._save_overlay).pack(anchor="w")
 
+        c = T.card(p, tr("Цены табличек"),
+                   tr("Без обновления таблички оцениваются по встроенной таблице. Кнопка ниже собирает свежие "
+                      "лоты с трейда по каждому ценному сочетанию модов (по 20 самых дешёвых с мгновенным "
+                      "выкупом) — и оценка учитывает силу мода: 10% Crystal не сравнивается с 6%. "
+                      "Программу трейд не пускает, поэтому поиски делает твой браузер: скрипт копируется, "
+                      "ты вставляешь его в консоль (F12 → Console → Ctrl+V → Enter). Скрипт только ищет — "
+                      "ничего не покупает и никому не пишет. Обновлять — раз в пару дней."))
+        row = ttk.Frame(c, style="Card.TFrame")
+        row.pack(fill="x", pady=(4, 0))
+        ttk.Button(row, text=tr("Обновить цены табличек"), style="Accent.TButton",
+                   command=lambda: self.app.tablet_refresh()).pack(side="left")
+        self.tab_info = ttk.Label(row, text="", style="Muted.TLabel")
+        self.tab_info.pack(side="left", padx=10)
+        self.refresh_tablets_info()
+
         c = T.card(p, tr("Запись и стрим"),
                    tr("По умолчанию оверлей скрыт от записи экрана — его не видно в OBS и на скриншотах. "
                    "Включи, если хочешь, чтобы зрители видели цены. Тогда перед каждым сканом "
@@ -1309,6 +1324,15 @@ class Dashboard:
         ttk.Checkbutton(c, text=tr("Показывать оверлей на записи и в стриме (OBS)"), variable=self.on_capture,
                         command=self._save_capture).pack(anchor="w")
         self.font_size.trace_add("write", lambda *_: self._save_overlay())
+
+    def refresh_tablets_info(self):
+        import tablet_market as M
+        from paths import DATA_DIR
+        d = M.market_date(DATA_DIR)
+        try:
+            self.tab_info.config(text=tr("с трейда от {d}").format(d=d) if d else tr("пока по встроенной таблице"))
+        except Exception:
+            pass
 
     def _scale_moved(self, init=False):
         v = round(float(self.scale_var.get()) * 20) / 20           # шаг 5%

@@ -64,6 +64,9 @@ def tier_entries(group: list[dict], base: str) -> dict | None:
     return out if len(out) >= 2 and len(out) == len(by) else None
 
 
+RED_SLACK = 0.06   # на красном фоне допускаем совпадение чуть хуже (0.74 вместо 0.8)
+
+
 def merge_same_art(entries: list[dict]) -> list[dict]:
     """Предметы с одинаковой картинкой (Exalted / Greater / Perfect Exalted, камни разных уровней)
     на экране не различить — объединяем в одну запись с диапазоном цен."""
@@ -380,7 +383,7 @@ class Matcher:
                         s = s2
                         dx = dx2 - (w - t2.shape[1]) // 2
                         dy = dy2 - (h - t2.shape[0]) // 2
-                if s < thr:
+                if s < thr and not (s >= thr - RED_SLACK and self._is_red(crop, masks[i], dx, dy)):
                     return None
             x, y = x0 + dx, y0 + dy
             if grid:  # предметы всегда стоят ровно по клеткам
@@ -393,6 +396,21 @@ class Matcher:
 
         hits = [r for r in self.pool.map(refine, cands) if r]
         return self._nms(hits)
+
+    @staticmethod
+    def _is_red(crop, mask, dx, dy):
+        """Предмет на красном фоне (на него не хватает трибьюта): игра заливает клетку красным и
+        притемняет саму картинку — совпадение с иконкой чуть ниже обычного. Фон — пиксели вне маски."""
+        h, w = mask.shape[:2]
+        win = crop[max(0, dy):dy + h, max(0, dx):dx + w]
+        mk = mask[max(0, -dy):max(0, -dy) + win.shape[0], max(0, -dx):max(0, -dx) + win.shape[1]]
+        if win.shape[:2] != mk.shape[:2] or win.size == 0:
+            return False
+        bgpx = win[mk == 0]
+        if len(bgpx) < 50:
+            return False
+        b, g, r = (float(v) for v in np.median(bgpx.reshape(-1, 3), 0))
+        return r >= 18 and r > 2.0 * max(b, 3) and r > 2.0 * max(g, 3)
 
     # ---------- предметы, частично закрытые курсором / рамкой выделения ----------
     @staticmethod

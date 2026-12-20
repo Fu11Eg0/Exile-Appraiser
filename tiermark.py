@@ -2,7 +2,7 @@
 У poe.ninja и трейда картинка у всех трёх одна и та же, цифру рисует только сама игра.
 
 count(cell_bgr) → 1, 2, 3 или None, если уверенно найти цифру не вышло (тогда остаётся диапазон).
-Цифра — светлая надпись внизу по центру. Внутри неё считаем вертикальные штрихи (стойки):
+Цифра — белая надпись в правом нижнем углу клетки (замерено по записи игры: «II» у синих орбов). Внутри неё считаем вертикальные штрихи (стойки):
 засечки сверху и снизу у шрифта игры могут склеивать «II» в одно пятно, поэтому считаем
 по столбцам, а не по отдельным пятнам."""
 import cv2
@@ -12,10 +12,12 @@ import numpy as np
 def _mask(band):
     hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
     v = hsv[:, :, 2].astype(np.int16)
+    sat = hsv[:, :, 1]
     w = band.shape[1]
     local = cv2.blur(v, (max(3, w // 6) | 1, 3))
     # надпись светлее фона вокруг (у цифр игры тёмная обводка), белая или золотистая
-    return ((v >= 170) & (v - local >= 25)).astype(np.uint8)
+    # белая (не цветная — синие и золотые блики самой картинки отсекаются по насыщенности)
+    return ((v >= 165) & (sat <= 80) & (v - local >= 20)).astype(np.uint8)
 
 
 def _stems(m):
@@ -42,8 +44,8 @@ def count(cell_bgr):
     H, W = cell_bgr.shape[:2]
     if H < 30 or W < 30:
         return None
-    y0, x0 = int(H * 0.66), int(W * 0.2)
-    band = cell_bgr[y0:H - max(1, H // 40), x0:int(W * 0.8)]
+    y0, x0 = int(H * 0.52), int(W * 0.55)
+    band = cell_bgr[y0:H - max(1, H // 40), x0:W - max(1, W // 40)]
     bh, bw = band.shape[:2]
     m = _mask(band)
     n, lab, st, _ = cv2.connectedComponentsWithStats(m, 8)
@@ -68,6 +70,6 @@ def count(cell_bgr):
         return None
     if (xs1 - xs0) > th * 1.6:                                          # «III» не шире ~1.5 высоты
         return None
-    if abs((xs0 + xs1) / 2 - bw / 2) > bw * 0.25:                       # цифра стоит по центру
+    if xs1 < bw * 0.6 or th < bh * 0.25:                                # цифра прижата к правому краю
         return None
     return len(stems)
