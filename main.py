@@ -74,7 +74,9 @@ DEFAULT_CONFIG = {
     "read_stacks": True,         # читать число в стопке и умножать цену
     "expedition": True,          # прайсчек Экспедиции: окно рецептов Runeshape Combinations
     "rumours": True,
-    "tablets": True,             # таблички: оценка по тултипу при наведении (тайник, инвентарь)             # Экспедиция: оценка слухов острова в окне Uncharted Waters (логбук)
+    "tablets": True,
+    "tablet_farm": True,         # Irradiated: пометка «для фарма табличек» (Waystones 30%+ и Effectiveness 10%+)
+    "hover_price": True,         # окно ритуала: навёл на предмет без цены — цена по названию из тултипа             # таблички: оценка по тултипу при наведении (тайник, инвентарь)             # Экспедиция: оценка слухов острова в окне Uncharted Waters (логбук)
     "colors": {"jackpot": "#FFC832", "good": "#35E07A", "mid": "#8AB4F8", "trash": "#FF5050"},
     "label_font_size": 0,        # 0 — подбирается по размеру клетки
     "label_position": "inside",  # inside — внизу предмета, below — под предметом
@@ -270,6 +272,7 @@ class App:
         threading.Thread(target=self._exp_loop, daemon=True).start()
         threading.Thread(target=self._exp_track, daemon=True).start()
         threading.Thread(target=self._tab_loop, daemon=True).start()
+        threading.Thread(target=self._hover_loop, daemon=True).start()
         self._hook_keys()
         import status
         status.check_stacks_async()
@@ -535,6 +538,11 @@ class App:
                     self._exp_force = True
                 elif kind == "exp_hide":
                     self._exp_hide()
+                elif kind == "hover_item":                  # цена по наведению в окне ритуала
+                    try:
+                        self._on_hover_item(*ev[1:])
+                    except Exception:
+                        log.exception("Цена по наведению не показалась")
                 elif kind == "tab_show":                    # оценка таблички у тултипа
                     if not self.shown_hits and not getattr(self, "exp_shown", False):
                         try:
@@ -932,6 +940,143 @@ class App:
         if user:
             self._exp_user_hidden = True      # спрятал сам — не показываем снова, пока окно не закроется
 
+    # ---------- цена по наведению в окне ритуала ----------
+    @staticmethod
+    def _vague(r):
+        """Подпись без точной цены: диапазон с «?» (одна картинка у нескольких вещей) или «отложен»."""
+        t = r.get("text", "")
+        return t.endswith("?") or r.get("silver")
+
+    def _hover_loop(self):
+        """Окно ритуала открыто, курсор замер на клетке без подписи (или с «?») — читаем тултип игры,
+        находим название в базе и ставим цену на эту клетку."""
+        import ctypes
+        import mss
+        import numpy as np
+        import hoverprice as HP
+        from expedition import win_ocr_lines
+
+        class PT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+        pt = PT()
+        last, still_since, done_at = None, 0.0, None
+        sct = index = None
+        index_db = None
+        while True:
+            time.sleep(0.1)
+            try:
+                if (not self.cfg.get("hover_price", True) or sys.platform != "win32" or not self.shown_hits
+                        or not self.db or not getattr(self, "_grid_geom", None)):
+                    continue
+                if not ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+                    continue
+                pos = (pt.x, pt.y)
+                now = time.time()
+                if pos != last:
+                    last, still_since = pos, now
+                    continue
+                if now - still_since < 0.35 or done_at == pos:
+                    continue
+                done_at = pos
+                rx, ry, rw, rh = self.cfg["region"]
+                gx, gy, c = self._grid_geom
+                lx, ly = pos[0] - rx, pos[1] - ry
+                i, j = int((lx - gx) // c), int((ly - gy) // c)
+                if not (0 <= i < 12 and 0 <= j < 10):
+                    continue
+                cx, cy = gx + (i + 0.5) * c, gy + (j + 0.5) * c
+                cover = [r for r in self.shown_hits if r["x"] <= cx <= r["x"] + r["w"] and r["y"] <= cy <= r["y"] + r["h"]]
+                if cover and not any(self._vague(r) for r in cover):
+                    continue                               # уже с ценой
+                if (i, j) in getattr(self, "_hover_extra", {}):
+                    continue
+                # только в открытом окне ритуала (не в тайнике / у торговца с такой же сеткой)
+                if now - getattr(self, "_ritual_ok_at", 0) > 3:
+                    if not self._is_ritual():
+                        continue
+                    self._ritual_ok_at = now
+                if index is None or index_db is not self.db:
+                    index, index_db = HP.NameIndex(self.db.entries), self.db
+                if sct is None:
+                    sct = mss.mss()
+                mon = next((m for m in sct.monitors[1:] if m["left"] <= pos[0] < m["left"] + m["width"]
+                            and m["top"] <= pos[1] < m["top"] + m["height"]), sct.monitors[1])
+                W, H = mon["width"], mon["height"]
+                x0 = max(mon["left"], pos[0] - int(0.4 * W))
+                x1 = min(mon["left"] + W, pos[0] + int(0.4 * W))
+                y0 = max(mon["top"], pos[1] - int(0.6 * H))
+                y1 = min(mon["top"] + H, pos[1] + int(0.3 * H))
+                img = np.ascontiguousarray(np.array(sct.grab({"left": x0, "top": y0, "width": x1 - x0,
+                                                               "height": y1 - y0}))[:, :, :3])
+                # сама клетка — чтобы потом узнать, что на этом месте всё тот же предмет
+                ax, ay = int(rx + gx + i * c) - x0, int(ry + gy + j * c) - y0
+                n = int(round(c))
+                thumb = img[ay:ay + n, ax:ax + n].copy()
+                if thumb.shape[:2] != (n, n) or float(thumb.std()) < 10:
+                    continue                               # пустая клетка
+                import cv2
+                g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+                sc = 1.5 if H <= 1200 else 1.0
+                if sc != 1:
+                    g = cv2.resize(g, None, fx=sc, fy=sc, interpolation=cv2.INTER_CUBIC)
+                entry, count, is_tip = HP.read(win_ocr_lines(np.ascontiguousarray(g)), index)
+                if entry is None and not is_tip:
+                    continue                               # тултипа нет (ещё не появился)
+                log.info("[наведение] клетка %d,%d: %s%s", i, j, entry["name"] if entry else "нет в базе цен",
+                         f" ×{count}" if count and count > 1 else "")
+                self.q.put(("hover_item", i, j, entry, count, thumb))
+            except Exception:
+                log.exception("Цена по наведению")
+                sct = None
+                time.sleep(1)
+
+    def _hover_hit(self, i, j, entry, count):
+        gx, gy, c = self._grid_geom
+        x, y, n = int(round(gx + i * c)), int(round(gy + j * c)), int(round(c))
+        return {"entry": entry, "x": x, "y": y, "w": n, "h": n, "score": 1.0,
+                "count": count if count and count > 1 else None, "hover": True}
+
+    def _on_hover_item(self, i, j, entry, count, thumb):
+        extra = self.__dict__.setdefault("_hover_extra", {})
+        extra[(i, j)] = (entry, count, thumb)
+        if not self.shown_hits or not self._last_show_args:
+            return
+        gx, gy, c = self._grid_geom
+        cx, cy = gx + (i + 0.5) * c, gy + (j + 0.5) * c
+        keep = [r for r in self.shown_hits
+                if not (r["x"] <= cx <= r["x"] + r["w"] and r["y"] <= cy <= r["y"] + r["h"] and self._vague(r))]
+        if entry:
+            new, _, _ = self._price([self._hover_hit(i, j, entry, count)])
+        else:                                              # тултип есть, но такой вещи нет в ценах (редкая и т.п.)
+            n = int(round(c))
+            new = [{"x": int(round(gx + i * c)), "y": int(round(gy + j * c)), "w": n, "h": n, "score": 1.0,
+                    "name": "—", "value": 0.0, "tier": "trash", "text": tr("нет цены"), "trend": None,
+                    "lowconf": False, "defer": False, "mythic": False, "silver": True}]
+        self._show(keep + new, self._last_show_args[2], "hover")
+
+    def _merge_hover(self, frame, hits):
+        """При новом скане: клетки, цену которых узнали наведением, — если там всё тот же предмет."""
+        import numpy as np
+        extra = getattr(self, "_hover_extra", None)
+        if not extra or not getattr(self, "_grid_geom", None):
+            return hits
+        gx, gy, c = self._grid_geom
+        n = int(round(c))
+        for (i, j), (entry, count, thumb) in list(extra.items()):
+            x, y = int(round(gx + i * c)), int(round(gy + j * c))
+            cell = frame[y:y + n, x:x + n]
+            if cell.shape != thumb.shape or float(np.abs(cell.astype(np.int16) - thumb.astype(np.int16)).mean()) > 18:
+                del extra[(i, j)]                          # предмет сменился (реролл, купили, другое окно)
+                continue
+            if not entry:
+                continue
+            cx, cy = x + n / 2, y + n / 2
+            cover = [h for h in hits if h["x"] <= cx <= h["x"] + h["w"] and h["y"] <= cy <= h["y"] + h["h"]]
+            if cover and not any(h["entry"].get("ambiguous") or h.get("alt") for h in cover):
+                continue
+            hits = [h for h in hits if h not in cover] + [self._hover_hit(i, j, entry, count)]
+        return hits
+
     def _tab_loop(self):
         """Таблички: курсор замер у края экрана (там тайник и инвентарь) — читаем тултип вокруг курсора.
         Это табличка — рядом с тултипом плашка с оценкой. Ничего не нажимаем, только смотрим на экран."""
@@ -993,6 +1138,13 @@ class App:
                 res = [{"x": 260 * s, "y": 20 * s, "w": 1, "h": 1, "score": 1.0, "badge": True, "name": info["type"],
                         "value": 0.0, "tier": evl["tier"], "text": text, "trend": None, "lowconf": False,
                         "defer": False, "mythic": False, "center": True}]
+                farm = T.farm_check(info)                  # Irradiated: годится ли для фарма табличек
+                if farm and farm[0] and self.cfg.get("tablet_farm", True):   # помечаем только подходящие
+                    ok, ftext = farm
+                    log.info("[табличка] фарм: %s", ftext)
+                    region[3] = int(84 * s)
+                    res.append(dict(res[0], y=62 * s, tier="good" if ok else "trash", text=ftext,
+                                    name="farm", silver=not ok))
                 self.q.put(("tab_show", region, res))
                 shown_at = pos
             except Exception:
@@ -1475,6 +1627,8 @@ class App:
                 self._read_tiers(frame, hits)
             if source == "debug":
                 self._dump_debug(frame, grid, cell, hits)
+            if cell and grid:
+                hits = self._merge_hover(frame, hits)
             self.last_frame = self._small(frame)
             self._mark_unaffordable(frame, hits)
             if grid and hits:

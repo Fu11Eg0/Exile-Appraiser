@@ -39,13 +39,33 @@ MODS = {
     "preservation": "additional boss encased in ice",
     "knowledge": "quantity of expedition logbooks",
     "azmeri": "map contains additional azmeri spirit",
+    # 1.0: моды из гайда BawLoch (Maxroll, «Tablet Farming Strategy», 20.12.2026) — ценные на своих табличках
+    "reroll": "allow rerolling favours",
+    "defer_cost": "deferring favours at ritual altars",
+    "sacrifice_tribute": "monsters sacrificed at ritual altars",
+    "unstable_rares": "unstable breaches in map spawn",
+    "rare_breach_eff": "effectiveness of rare breach monsters",
+    "hiveblood": "quantity of hiveblood",
+    "wombgifts": "quantity of wombgifts",
+    "beacon_unique": "add a vaal beacon unique monster",
+    "depths": "lead to an abyssal depths",
+    "pit_effect": "effectiveness for each closed pit",
+    "fracturing": "spawns increased fracturing mirrors",
+    "delirium_boss": "more likely to spawn unique bosses",
+    "mirror_shards": "spawns increased mirror shards",
+    "rogue_exile": "inhabited by additional rogue exile",
 }
 NAMES = {"remnants": "of Remnants", "undertaking": "of Undertaking", "ancient_fiends": "of Ancient Fiends",
          "brimming": "Brimming", "challengers": "Challenger's", "champions": "of Champions",
          "crystal": "Vaal Crystal", "abounding": "Abounding", "simulacrum": "of the Simulacrum",
          "collectors": "Collector's", "cartographer": "of the Cartographer", "elevated": "Elevated",
          "omens": "of Omens", "dogma": "of the Dogma", "hoards": "of Hoards", "treasure": "of Treasure",
-         "preservation": "of Preservation", "knowledge": "of Knowledge", "azmeri": "Azmeri Spirit"}
+         "preservation": "of Preservation", "knowledge": "of Knowledge", "azmeri": "Azmeri Spirit",
+         "reroll": "Extra Reroll", "defer_cost": "Cheap Defer", "sacrifice_tribute": "Sacrifice Tribute",
+         "unstable_rares": "Unstable Rares", "rare_breach_eff": "Rare Breach", "hiveblood": "Hiveblood",
+         "wombgifts": "Wombgifts", "beacon_unique": "Beacon Unique", "depths": "Abyssal Depths",
+         "pit_effect": "Pit Effect", "fracturing": "Fracturing Mirrors", "delirium_boss": "Unique Boss",
+         "mirror_shards": "Mirror Shards", "rogue_exile": "Rogue Exile"}
 
 # тип → [(нужные моды, цена от, цена до — в divine)]; берётся самое дорогое подходящее сочетание.
 # Пустая запись () — цена таблички без ценных модов.
@@ -54,23 +74,33 @@ RULES = {
                    (("remnants", "brimming"), 0.6, 1.0), (("remnants",), 0.12, 0.3),
                    (("undertaking",), 0.12, 0.16), ((), 0.017, 0.035)],
     "Abyss": [(("undertaking", "challengers"), 1, 3), (("undertaking", "champions"), 0.6, 1.6),
+              (("pit_effect", "brimming", "abounding"), 2.0, 2.0), (("depths", "brimming", "abounding"), 1.4, 2.0),
+              (("brimming", "abounding"), 0.8, 1.2), (("depths",), 0.2, 0.3), (("pit_effect",), 0.12, 0.16),
               (("champions",), 0.12, 0.16), (("brimming",), 0.15, 0.16), ((), 0.4, 0.4)],
     # рарные 4 мода (Crystal + Waystones + Effectiveness + Rarity): 12 лотов, от 1 div, в основном 2 div;
     # Crystal + Waystones: 253 лота, 16c–32c, дальше 1 div (21.12.2026)
     "Temple": [(("crystal", "cartographer", "challengers", "abounding"), 1.0, 2.0),
                (("crystal", "undertaking"), 1.2, 2.4), (("crystal", "cartographer"), 0.65, 1.3),
                (("crystal", "challengers"), 0.5, 1.2), (("crystal", "abounding"), 0.6, 1.2),
-               (("crystal",), 0.4, 0.5), (("undertaking", "abounding"), 0.12, 0.2), ((), 0.05, 0.05)],
+               (("crystal", "beacon_unique"), 0.8, 1.0),
+               (("crystal",), 0.4, 0.5), (("undertaking", "abounding"), 0.12, 0.2),
+               (("beacon_unique",), 0.04, 0.04), ((), 0.05, 0.05)],
     "Delirium": [(("simulacrum", "undertaking"), 1.3, 2.0), (("collectors", "undertaking"), 1.3, 1.6),
-                 ((), 0.45, 0.5)],
+                 (("simulacrum", "fracturing"), 1.0, 1.0), (("mirror_shards",), 0.5, 0.8),
+                 (("fracturing",), 0.45, 0.55), (("delirium_boss",), 0.35, 0.4), ((), 0.45, 0.5)],
     "Irradiated": [(("undertaking", "cartographer"), 1.0, 1.5), (("undertaking", "elevated"), 0.8, 1.3),
-                   (("undertaking",), 0.8, 1.3), ((), 0.17, 0.19)],
+                   (("undertaking",), 0.8, 1.3), (("rogue_exile",), 0.2, 0.2), ((), 0.17, 0.19)],
     # Azmeri Spirit: ~2000 лотов от 2–3c (отдельные лоты по 1–13 div — запрос продавца, а не рынок)
     "Overseer": [(("undertaking", "challengers"), 0.6, 1.0), (("undertaking", "hoards"), 0.4, 0.6),
                  (("azmeri",), 0.08, 0.12),
                  ((), 0.04, 0.04)],
-    "Ritual": [(("omens", "undertaking"), 0.4, 0.5), (("omens", "dogma"), 0.2, 0.3), ((), 0.24, 0.25)],
-    "Breach": [(("undertaking", "challengers"), 0.3, 0.4), (("undertaking",), 0.16, 0.2), ((), 0.07, 0.1)],
+    # «Ritual Altars allow rerolling Favours additional times» — джекпот-мод ритуальных табличек (21.12.2026)
+    "Ritual": [(("reroll", "omens"), 5.0, 8.0), (("reroll",), 1.0, 2.0),
+               (("omens", "defer_cost"), 0.4, 0.8), (("omens", "undertaking"), 0.4, 0.5),
+               (("omens", "dogma"), 0.2, 0.3), (("omens", "sacrifice_tribute"), 0.2, 0.4), ((), 0.24, 0.25)],
+    "Breach": [(("hiveblood", "wombgifts"), 0.4, 0.8), (("undertaking", "challengers"), 0.3, 0.4),
+               (("unstable_rares", "rare_breach_eff"), 0.2, 0.25), (("undertaking",), 0.16, 0.2),
+               (("unstable_rares", "challengers"), 0.12, 0.12), ((), 0.07, 0.1)],
 }
 DATA_DATE = "21.12.2026"
 # пороги оценки (в divine) — для цвета плашки
@@ -199,6 +229,40 @@ def label(info, ev, fmt):
     if ev.get("src") == "trade":
         tail += " · " + tr("{n} лот.").format(n=ev["n"])
     return f"{word} · ~{price}{tail}"
+
+
+# Irradiated для фарма табличек (гайд BawLoch, Maxroll «Tablet Farming Strategy» 1.0): обязательно
+# «30–40% Increased Quantity of Waystones» и «Monsters have 10–15% increased Effectiveness»; желательно
+# (по важности) доп. мод карты, больше редких монстров, Monster Rarity 15%+, Item Rarity 8%+.
+FARM_SLACK = 5                     # допуск: на 5% (пунктов) ниже порога из гайда — тоже годится
+FARM_NEED = [("cartographer", 30 - FARM_SLACK, "Waystones"), ("challengers", 10 - FARM_SLACK, "Effect")]
+FARM_NICE = [("undertaking", 0, "+мод карты"), ("brimming", 0, "Rare"),
+             ("abounding", 15 - FARM_SLACK, "Monster Rarity"), ("collectors", 8 - FARM_SLACK, "Item Rarity")]
+# поиск в тайнике игры (Ctrl+F): подсветит таблички с обоими обязательными модами
+# (значения могут быть выше базовых из-за «Partial Translations» Jado — поэтому «от», а не диапазон)
+FARM_SEARCH = '"(2[5-9]|[3-9].)% increased quantity of way" "monsters have ([5-9]|[1-9].)% inc"'
+
+
+def farm_check(info):
+    """Только для Irradiated: годится ли для фарма табличек → (ok, текст) или None."""
+    if info.get("type") != "Irradiated":
+        return None
+    from i18n import tr
+    vals = info.get("vals") or {}
+
+    def has(k, need):
+        return k in info["mods"] and (vals.get(k) is None or vals[k] >= need)
+    miss = [name for k, need, name in FARM_NEED if not has(k, need)]
+    if miss:
+        weak = [f"{name} {vals[k]:g}%" for k, need, name in FARM_NEED if k in info["mods"] and not has(k, need)]
+        why = tr("слабый ролл: ") + ", ".join(weak) if weak and len(weak) == len(miss) else \
+            tr("нет: ") + ", ".join(miss)
+        return False, tr("для фарма не подходит") + " · " + why
+    got = [f"{name} {vals[k]:g}%" if k in vals else name for k, _n, name in FARM_NEED]
+    extra = [tr(name) for k, need, name in FARM_NICE if has(k, need)]
+    # плашка не резиновая: доп. моды — числом (+2 = ещё два полезных мода)
+    tail = f" · +{len(extra)}" if extra else ""
+    return True, tr("✓ ДЛЯ ФАРМА") + " · " + " · ".join(got) + tail
 
 
 def read(region_bgr, ocr=None, scale=1.5, db=None):

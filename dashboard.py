@@ -1285,6 +1285,8 @@ class Dashboard:
         self.expedition = tk.BooleanVar(value=self.cfg.get("expedition", True))
         self.rumours = tk.BooleanVar(value=self.cfg.get("rumours", True))
         self.tablets = tk.BooleanVar(value=self.cfg.get("tablets", True))
+        self.hover_price = tk.BooleanVar(value=self.cfg.get("hover_price", True))
+        self.tablet_farm = tk.BooleanVar(value=self.cfg.get("tablet_farm", True))
         for var, text in ((self.read_stacks, tr("Учитывать количество в стопке: «×5 1.2 div» — цена всей стопки")),
                           (self.expedition, tr("Экспедиция: цены справа от рецептов в окне Runeshape Combinations "
                                                "(в режиме «Всегда» — сами, иначе по клавише цен)")),
@@ -1292,6 +1294,10 @@ class Dashboard:
                                             "(Cold as ice… → A+ Old Expedition)")),
                           (self.tablets, tr("Таблички: оценка при наведении — под тултипом «джекпот / хорошая / "
                                             "обычная» и примерная цена")),
+                          (self.hover_price, tr("Ритуал: навёл курсор на предмет без цены (или с «?») — цена по "
+                                                "названию из подсказки игры")),
+                          (self.tablet_farm, tr("Irradiated-таблички: пометка «для фарма» (Waystones 25%+ и "
+                                                 "Effectiveness 5%+)")),
                           (self.glow, tr("Мягкое свечение рамок")),
                           (self.pulse, tr("Пульсация золотой рамки у джекпота")),
                           (self.scan_status, tr("Плашка «Считаю цены…» под окном, пока ищутся цены — видно, что программа работает")),
@@ -1315,6 +1321,13 @@ class Dashboard:
         self.tab_info = ttk.Label(row, text="", style="Muted.TLabel")
         self.tab_info.pack(side="left", padx=10)
         self.refresh_tablets_info()
+        row2 = ttk.Frame(c, style="Card.TFrame")
+        row2.pack(fill="x", pady=(6, 0))
+        ttk.Button(row2, text=tr("Скопировать поиск: Irradiated для фарма"),
+                   command=self._copy_farm_search).pack(side="left")
+        ttk.Label(row2, text=tr("вставь в поиск тайника (Ctrl+F) — подсветятся таблички с Waystones 25%+ и "
+                                "Effectiveness 5%+"), style="Muted.TLabel", wraplength=520,
+                  justify="left").pack(side="left", padx=10)
 
         c = T.card(p, tr("Запись и стрим"),
                    tr("По умолчанию оверлей скрыт от записи экрана — его не видно в OBS и на скриншотах. "
@@ -1324,6 +1337,16 @@ class Dashboard:
         ttk.Checkbutton(c, text=tr("Показывать оверлей на записи и в стриме (OBS)"), variable=self.on_capture,
                         command=self._save_capture).pack(anchor="w")
         self.font_size.trace_add("write", lambda *_: self._save_overlay())
+
+    def _copy_farm_search(self):
+        import tablets as TB
+        self.root.clipboard_clear()
+        self.root.clipboard_append(TB.FARM_SEARCH)
+        try:
+            self.tab_info.config(text=tr("поиск скопирован"))
+            self.root.after(4000, self.refresh_tablets_info)
+        except Exception:
+            pass
 
     def refresh_tablets_info(self):
         import tablet_market as M
@@ -1355,6 +1378,8 @@ class Dashboard:
         self.cfg["expedition"] = bool(self.expedition.get())
         self.cfg["rumours"] = bool(self.rumours.get())
         self.cfg["tablets"] = bool(self.tablets.get())
+        self.cfg["hover_price"] = bool(self.hover_price.get())
+        self.cfg["tablet_farm"] = bool(self.tablet_farm.get())
         self.cfg["jackpot_pulse"] = bool(self.pulse.get())
         self.cfg["scan_status"] = bool(self.scan_status.get())
         self.cfg["defer_hint"] = bool(self.defer_hint.get())

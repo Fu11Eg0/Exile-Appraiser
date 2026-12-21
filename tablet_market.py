@@ -38,9 +38,17 @@ STAT_IDS = {
     "hoards": "explicit.stat_3119172063", "treasure": "explicit.stat_181823691",
     "preservation": "explicit.stat_1183698646", "knowledge": "explicit.stat_1083387327",
     "azmeri": "explicit.stat_358129101",
+    "reroll": "explicit.stat_120737942", "defer_cost": "explicit.stat_1345835998",
+    "sacrifice_tribute": "explicit.stat_159726667", "unstable_rares": "explicit.stat_3762913035",
+    "rare_breach_eff": "explicit.stat_2895378479", "hiveblood": "explicit.stat_2778285247",
+    "wombgifts": "explicit.stat_472809816", "beacon_unique": "explicit.stat_3937291366",
+    "depths": "explicit.stat_2722831300", "pit_effect": "explicit.stat_664606484",
+    "fracturing": "explicit.stat_551040294", "delirium_boss": "explicit.stat_3962960008",
+    "mirror_shards": "explicit.stat_900933517", "rogue_exile": "explicit.stat_3550168289",
 }
 # у этих модов значение одно и то же на всех табличках — силу не сравниваем
-NO_ROLL = {"undertaking", "treasure", "preservation", "azmeri", "champions"}
+NO_ROLL = {"undertaking", "treasure", "preservation", "azmeri", "champions", "reroll", "unstable_rares",
+           "rogue_exile"}
 
 FILE_NAME = "poe2pricer_tablets"           # как называется скачанный файл (Chrome добавит « (1)»)
 MARKET_FILE = "tablets_market.json"        # куда программа его кладёт (папка настроек)
@@ -257,7 +265,7 @@ def evaluate(info, db, app_dir: Path):
         key = key_mod(combo)
         mine = (info.get("vals") or {}).get(key) if key else None
         comp, floor = rows, False
-        if mine is not None:
+        if mine is not None and any(x[1] is not None for x in rows):   # у лотов есть сила мода
             comp = [x for x in rows if x[1] is not None and x[1] >= mine - max(0.5, 0.05 * mine)]
             if not comp:                       # все дешёвые лоты слабее — дешевле последнего не продать
                 comp, floor = [rows[-1]], True

@@ -25,6 +25,8 @@ from matcher import Matcher, composite  # noqa: E402
 
 COLS_FOR_ITEMS = 5   # как в игре: предметы слева, справа пустые клетки
 NAVY = (25, 3, 3)    # фон ячейки с предметом (BGR), замерен по скриншоту
+RED = (3, 3, 38)     # фон клетки, когда на предмет не хватает трибьюта (замерен по скриншоту 21.12.2026)
+RED_TINT = np.array([0.55, 0.55, 0.85], np.float32)   # как игра притемняет картинку на красном фоне
 
 
 def load_entries():
@@ -44,13 +46,16 @@ def render_window(bg, grid, items, m, occlude, rng):
         x, y = int(round(ox + i * c)), int(round(oy + j * c))
         w, h = int(round(t.cw * c)), int(round(t.ch * c))
         area = img[y + 1:y + h - 1, x + 1:x + w - 1].astype(np.float32)
-        navy = np.array(NAVY, np.float32) + rng.uniform(-3, 6, 3)
+        navy = np.array(RED if occlude == "red" else NAVY, np.float32) + rng.uniform(-3, 6, 3)
         img[y + 1:y + h - 1, x + 1:x + w - 1] = (area * 0.15 + navy * 0.85).astype(np.uint8)
         art = cv2.resize(t.rgba, (w, h), interpolation=cv2.INTER_AREA)
+        if occlude == "red":   # не хватает трибьюта: клетка красная, картинка притемнена и с красным оттенком
+            art = art.copy()
+            art[:, :, :3] = (art[:, :, :3].astype(np.float32) * RED_TINT).clip(0, 255).astype(np.uint8)
         a = art[:, :, 3:4].astype(np.float32) / 255
         roi = img[y:y + h, x:x + w].astype(np.float32)
         img[y:y + h, x:x + w] = (art[:, :, :3] * a + roi * (1 - a)).astype(np.uint8)
-        if occlude:  # отложенный (deferred) предмет: золотая рамка + значок в углу
+        if occlude in ("deferred", "cursor"):  # отложенный (deferred) предмет: золотая рамка + значок в углу
             cv2.rectangle(img, (x + 1, y + 1), (x + w - 2, y + h - 2), (40, 160, 210), 2)
             cv2.circle(img, (x + w - 10, y + h - 10), 8, (60, 170, 220), -1, cv2.LINE_AA)
         if occlude == "cursor":  # курсор мыши как на скриншоте: круг ~40 px
@@ -109,14 +114,14 @@ def main():
         f.unlink()
 
     rng = np.random.default_rng(7)
-    report = {"clean": {}, "deferred": {}, "cursor": {}}
+    report = {"clean": {}, "deferred": {}, "cursor": {}, "red": {}}
     false_pos = []
     done = 0
     # под курсором проверяем только предметы от 2 клеток: омен 1x1 курсор закрывает почти целиком
     big = [k for k in order if m.templates[k].cw * m.templates[k].ch >= 2]
-    passes = [("clean", windows), ("deferred", windows), ("cursor", pack(m, big, rows))]
+    passes = [("clean", windows), ("deferred", windows), ("cursor", pack(m, big, rows)), ("red", windows)]
     total = sum(len(w) for _, w in passes)
-    print(f"Предметов: {len(m.templates)}, окон для проверки: {total} (3 прохода)")
+    print(f"Предметов: {len(m.templates)}, окон для проверки: {total} ({len(passes)} прохода)")
     for mode, wins in passes:
         for items in wins:
             img = render_window(bg, grid, items, m, False if mode == "clean" else mode, rng)
@@ -149,7 +154,8 @@ def main():
     lines = [f"Самопроверка: {len(m.templates)} картинок предметов, клетка {c:.1f} px, "
              f"{time.time() - t_start:.0f} с", ""]
     for mode, title in (("clean", "Обычный вид"), ("deferred", "Отложенный предмет (рамка + значок)"),
-                        ("cursor", "Под курсором мыши (предметы от 2 клеток)")):
+                        ("cursor", "Под курсором мыши (предметы от 2 клеток)"),
+                        ("red", "На красном фоне (не хватает трибьюта)")):
         r = report[mode]
         ok = sum(1 for v in r.values() if v[0] == "ok")
         lines.append(f"== {title}: распознано {ok} из {len(r)} ({ok / max(1, len(r)) * 100:.1f}%)")
@@ -160,6 +166,19 @@ def main():
             what = f"спутан с «{other}» ({sc:.2f})" if st == "wrong" else "не найден"
             lines.append(f"   {e['name']} [{e['category']}, {m.templates[idx].cw}x{m.templates[idx].ch}]: {what}")
         lines.append("")
+    # размер клетки берётся из размера иконки: странный размер = предмет будут искать не того размера
+    # (так было с Orb of Annulment: иконка 80 px вместо 108, и её искали как предмет 2x2)
+    odd = []
+    for t in m.templates:
+        ih, iw = t.rgba.shape[:2]
+        near = lambda v, b: min(v % b, b - v % b) <= 3
+        if t.entry.get("kind") == "exchange" and (t.cw, t.ch) != (1, 1):
+            odd.append(f"   {t.entry['name']} [{t.entry['category']}]: валюта, а считается {t.cw}x{t.ch} (иконка {iw}x{ih})")
+        elif not ((near(iw, 108) and near(ih, 108)) or (near(iw, 47) and near(ih, 47))):
+            odd.append(f"   {t.entry['name']} [{t.entry['category']}]: иконка {iw}x{ih} → считается {t.cw}x{t.ch}")
+    lines.append(f"== Иконки нестандартного размера (проверь, верно ли число клеток): {len(odd)}")
+    lines += odd
+    lines.append("")
     lines.append(f"== Ложные срабатывания на пустом месте: {len(false_pos)}")
     for mode, name, sc in false_pos:
         lines.append(f"   [{mode}] {name} ({sc:.2f})")
