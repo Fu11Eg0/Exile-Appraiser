@@ -6,7 +6,9 @@
 
 Только поиск: ничего не покупает и никому не пишет.
 
-    python market_collect.py [лига] [путь к market.json]
+    python market_collect.py [лига] [market.json] [prev.json]          — всё одним заходом
+    python market_collect.py --shard 2/4 [лига] part2.json              — одна часть из четырёх
+    python market_collect.py --merge market.json prev.json part*.json   — склеить части
 """
 import json
 import re
@@ -111,7 +113,7 @@ def call(url, body=None):
 
 def _sleep(s):
     if time.time() + s - _started > MAX_WAIT:
-        raise RuntimeError("лимит трейда не отпускает слишком долго")
+        raise TooLong("лимит трейда не отпускает слишком долго")
     time.sleep(s)
 
 
@@ -187,72 +189,133 @@ def main_league():
     return "Standard"
 
 
-def main():
-    league = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else main_league()
-    out_path = sys.argv[2] if len(sys.argv) > 2 else "market.json"
-    log("лига:", league)
+class TooLong(RuntimeError):
+    pass
+
+
+def shard_of(kind, idx, shards):
+    """Карты — в первую часть целиком, таблички — по кругу в остальные.
+    Части идут параллельно на разных серверах GitHub (у каждого свой лимит трейда и свои 2,5 ч)."""
+    if shards <= 1:
+        return 0
+    if kind == "w":
+        return 0
+    return 1 + idx % (shards - 1)
+
+
+def collect(league, shard, shards):
     out = {"version": 2, "league": league, "date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
            "source": "github", "results": {}, "waystones": {}}
-    tq, wq = M.queries(T._load_rules()[0]), W.queries()
+    tq = [q for i, q in enumerate(M.queries(T._load_rules()[0])) if shard_of("t", i, shards) == shard]
+    wq = [q for i, q in enumerate(W.queries()) if shard_of("w", i, shards) == shard]
     total, n, ok = len(tq) + len(wq), 0, 0
-    for q in tq:
-        n += 1
-        body = {"query": {"status": {"option": "securable"}, "type": q["type"],
-                          "stats": [{"type": "and", "filters": [{"id": i} for i in q["stats"]]}],
-                          "filters": {"misc_filters": {"filters": {"corrupted": {"option": "false"}}}}},
-                "sort": {"price": "asc"}}
-        if q.get("rarity"):
-            body["query"]["filters"]["type_filters"] = {"filters": {"rarity": {"option": q["rarity"]}}}
-        try:
-            cnt, items = search(league, body, q["n"])
+    log(f"часть {shard + 1}/{shards}: табличек {len(tq)}, карт {len(wq)}")
+    try:
+        for q in tq:
+            n += 1
+            body = {"query": {"status": {"option": "securable"}, "type": q["type"],
+                              "stats": [{"type": "and", "filters": [{"id": i} for i in q["stats"]]}],
+                              "filters": {"misc_filters": {"filters": {"corrupted": {"option": "false"}}}}},
+                    "sort": {"price": "asc"}}
+            if q.get("rarity"):
+                body["query"]["filters"]["type_filters"] = {"filters": {"rarity": {"option": q["rarity"]}}}
+            try:
+                cnt, items = search(league, body, q["n"])
+            except TooLong:
+                raise
+            except Exception as e:
+                log(f"{n}/{total} {q['id']}: ошибка {e}")
+                continue
             out["results"][q["id"]] = {"total": cnt, "rows": tablet_rows(q, items)}
             ok += 1
             log(f"{n}/{total} {q['id']}: {cnt} лотов, взято {len(items)}")
-        except Exception as e:
-            out["results"][q["id"]] = {"error": str(e)}
-            log(f"{n}/{total} {q['id']}: ошибка {e}")
-            if "слишком долго" in str(e):
-                break
-    for q in wq:
-        n += 1
-        mf = {"map_tier": {"min": q["tier"], "max": q["tier"]}}
-        mf.update({k: {"min": v} for k, v in q["min"].items()})
-        body = {"query": {"status": {"option": "securable"}, "filters": {
-            "type_filters": {"filters": {"category": {"option": "map.waystone"}}},
-            "map_filters": {"filters": mf}}}, "sort": {"price": "asc"}}
-        try:
-            cnt, items = search(league, body, q["n"])
+        for q in wq:
+            n += 1
+            mf = {"map_tier": {"min": q["tier"], "max": q["tier"]}}
+            mf.update({k: {"min": v} for k, v in q["min"].items()})
+            body = {"query": {"status": {"option": "securable"}, "filters": {
+                "type_filters": {"filters": {"category": {"option": "map.waystone"}}},
+                "map_filters": {"filters": mf}}}, "sort": {"price": "asc"}}
+            try:
+                cnt, items = search(league, body, q["n"])
+            except TooLong:
+                raise
+            except Exception as e:
+                log(f"{n}/{total} карты {q['id']}: ошибка {e}")
+                continue
             out["waystones"][q["id"]] = {"total": cnt, "rows": waystone_rows(q, items)}
             ok += 1
             log(f"{n}/{total} карты {q['id']}: {cnt} лотов, взято {len(items)}")
-        except Exception as e:
-            out["waystones"][q["id"]] = {"error": str(e)}
-            log(f"{n}/{total} карты {q['id']}: ошибка {e}")
-            if "слишком долго" in str(e):
-                break
-    # чего не успели — берём из вчерашнего файла (тот же лига): лучше вчерашняя цена, чем никакой
-    prev_path = sys.argv[3] if len(sys.argv) > 3 else ""
-    kept = 0
-    if prev_path:
+    except TooLong as e:
+        log(f"стоп на {n}/{total}: {e}")
+    log(f"часть {shard + 1}: готово {ok} из {total}")
+    return out
+
+
+def merge(out_path, prev_path, parts):
+    """Склеивает части; чего ни одна часть не успела — берёт из вчерашнего файла (та же лига)."""
+    got = []
+    for p in parts:
         try:
-            with open(prev_path, encoding="utf-8") as f:
-                prev = json.load(f)
-            if prev.get("league") == league:
-                for sect in ("results", "waystones"):
-                    for k, v in (prev.get(sect) or {}).items():
-                        if "rows" in v and "rows" not in (out[sect].get(k) or {}):
-                            out[sect][k] = v
-                            kept += 1
+            with open(p, encoding="utf-8") as f:
+                got.append(json.load(f))
         except (OSError, ValueError):
-            pass
+            log("нет части:", p)
+    got = [g for g in got if g.get("league")]
+    if not got:
+        log("ни одной части — файл не обновляю")
+        sys.exit(1)
+    league = got[0]["league"]
+    out = {"version": 2, "league": league, "date": min(g["date"] for g in got if g["league"] == league),
+           "source": "github", "results": {}, "waystones": {}}
+    for g in got:
+        if g["league"] != league:
+            log("часть с другой лигой пропущена:", g["league"])
+            continue
+        for sect in ("results", "waystones"):
+            for k, v in (g.get(sect) or {}).items():
+                if "rows" in v:
+                    out[sect][k] = v
+    ok = len(out["results"]) + len(out["waystones"])
+    total = len(M.queries(T._load_rules()[0])) + len(W.queries())
+    kept = 0
+    try:
+        with open(prev_path, encoding="utf-8") as f:
+            prev = json.load(f)
+        if prev.get("league") == league:
+            for sect in ("results", "waystones"):
+                for k, v in (prev.get(sect) or {}).items():
+                    if "rows" in v and k not in out[sect]:
+                        out[sect][k] = v
+                        kept += 1
+    except (OSError, ValueError):
+        pass
     if ok == 0:
         log("ни один поиск не удался — файл не обновляю")
         sys.exit(1)
-    if kept:
-        log(f"не успели {kept} поисков — для них оставлены вчерашние данные")
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False)
-    log(f"готово: {ok} из {total} поисков → {out_path}")
+    log(f"свежих {ok} из {total} поисков, из вчерашнего файла {kept} → {out_path}")
+
+
+def main():
+    a = sys.argv[1:]
+    if a and a[0] == "--merge":            # --merge market.json prev.json part1.json part2.json …
+        return merge(a[1], a[2], a[3:])
+    shard, shards = 0, 1
+    if "--shard" in a:                     # --shard 2/4  (части считаются с 1)
+        i = a.index("--shard")
+        x, y = a[i + 1].split("/")
+        shard, shards = int(x) - 1, int(y)
+        del a[i:i + 2]
+    league = a[0] if a and a[0] else main_league()
+    out_path = a[1] if len(a) > 1 else "market.json"
+    log("лига:", league)
+    out = collect(league, shard, shards)
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False)
+    if len(a) > 2:                         # старый вызов одной частью: лига, файл, вчерашний файл
+        merge(out_path, a[2], [out_path])
 
 
 if __name__ == "__main__":

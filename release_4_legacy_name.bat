@@ -25,7 +25,6 @@ echo === Установщик под старым именем (для верс�
 echo Добавляет в релиз копию ExileAppraiser-Setup под именем PoE2RitualPricer-Setup с той же подписью.
 echo Тогда старые версии программы найдут обновление и поставят его сами.
 echo.
-set /p VER=Версия релиза [Enter - из файла VERSION]: 
-"%PY%" make_release.py legacy %VER%
+"%PY%" make_release.py legacy
 pause
 exit /b 0
