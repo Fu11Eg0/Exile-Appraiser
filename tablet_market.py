@@ -297,6 +297,46 @@ def evaluate(info, db, app_dir: Path):
     return best
 
 
+def market_info(app_dir: Path):
+    """Что сейчас в файле цен трейда — для панели: дата, возраст и сколько поисков с данными.
+    → {'date', 'age_days', 'tab_ok', 'tab_total', 'way_ok', 'way_total'} или None (файла нет)."""
+    d = load(app_dir)
+    if not d:
+        return None
+    import calendar
+    try:
+        age = (time.time() - calendar.timegm(time.strptime(d["date"][:19], "%Y-%m-%dT%H:%M:%S"))) / 86400
+    except Exception:
+        age = 0.0
+    try:
+        import tablets as T
+        import waystones as W
+        tab_total, way_total = len(queries(T._load_rules()[0])), len(W.queries())
+    except Exception:
+        tab_total = way_total = 0
+    tab_ok = sum(1 for r in (d.get("results") or {}).values() if r.get("rows"))
+    way_ok = sum(1 for r in (d.get("waystones") or {}).values() if r.get("rows"))
+    return {"date": market_date(app_dir), "age_days": max(0.0, age), "tab_ok": tab_ok,
+            "tab_total": max(tab_total, tab_ok), "way_ok": way_ok, "way_total": max(way_total, way_ok)}
+
+
+def market_text(app_dir: Path, kind: str):
+    """Строка для панели о ценах трейда: kind 'tablets' или 'waystones'. None — данных нет."""
+    from i18n import tr
+    m = market_info(app_dir)
+    if not m:
+        return None
+    ok, total = (m["tab_ok"], m["tab_total"]) if kind == "tablets" else (m["way_ok"], m["way_total"])
+    if not ok:
+        return None
+    s = tr("цены с трейда от {d}").format(d=m["date"])
+    if total and ok < total:
+        s += " · " + tr("собрано {a} из {b}").format(a=ok, b=total)
+    if m["age_days"] >= 2:
+        s += " · " + tr("устарели: {n} дн. без обновления").format(n=int(m["age_days"]))
+    return s
+
+
 def market_date(app_dir: Path):
     d = load(app_dir)
     if not d:

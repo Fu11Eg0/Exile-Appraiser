@@ -372,6 +372,37 @@ def farm_exp_check(info):
     return False, tr("для экспедиции не подходит")
 
 
+def tooltip_lines(img_bgr, mon_h):
+    """Быстрая проверка перед распознаванием текста (миллисекунды вместо десятых долей секунды):
+    сколько строк текста с общим центром на тёмном фоне — так выглядит подсказка предмета в игре.
+    У подсказок табличек и карт их 8 и больше; в открытом мире — обычно 0–4."""
+    import cv2
+    import numpy as np
+    g = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+    f = 2
+    s = cv2.resize(g, (max(1, g.shape[1] // f), max(1, g.shape[0] // f)), interpolation=cv2.INTER_AREA)
+    bg = cv2.medianBlur(s, 5)
+    bright = ((s.astype(np.int16) - bg) > 45) & (bg < 50)       # светлый штрих на тёмном фоне — текст
+    lh = max(4, int(0.018 * mon_h / f))                          # высота строки (~19 px при 1080p)
+    min_w, tol = 0.06 * mon_h / f, 0.015 * mon_h / f
+    rows = []
+    for y in range(0, s.shape[0] - lh, max(1, lh // 2)):
+        cols = np.where(bright[y:y + lh].any(0))[0]
+        if len(cols) < 0.05 * mon_h / f:
+            continue
+        for sg in np.split(cols, np.where(np.diff(cols) > 2 * lh)[0] + 1):
+            w = sg[-1] - sg[0]
+            if w >= min_w and len(sg) / (w + 1) > 0.25:
+                rows.append((y, (sg[0] + sg[-1]) / 2))
+    best = 0
+    for _, c in rows:
+        best = max(best, len({y for y, c2 in rows if abs(c2 - c) <= tol}))
+    return best
+
+
+TOOLTIP_MIN_LINES = 4     # меньше — подсказки рядом нет, распознавание не запускаем
+
+
 def read(region_bgr, ocr=None, scale=1.5, db=None):
     """Тултип таблички на снимке области вокруг курсора → (info, ev, box) или None.
     box — рамка текста тултипа (x0, y0, x1, y1) в координатах снимка."""

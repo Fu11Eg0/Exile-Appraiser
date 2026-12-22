@@ -36,6 +36,35 @@ def game_running():
         return None
 
 
+_front = (0.0, True)
+
+
+def game_front():
+    """Окно Path of Exile 2 сейчас активно (на переднем плане)? Пока игра свёрнута или ты в другой
+    программе, программа не снимает экран и ничего не распознаёт. Не Windows / не удалось проверить — True."""
+    global _front
+    now = time.time()
+    if now - _front[0] < 0.4:                      # дёшево, но всё равно не чаще пары раз в секунду
+        return _front[1]
+    ok = True
+    if sys.platform == "win32":
+        try:
+            u = ctypes.windll.user32
+            h = u.GetForegroundWindow()
+            if h:
+                buf = ctypes.create_unicode_buffer(256)
+                u.GetClassNameW(h, buf, 256)
+                cls = buf.value
+                u.GetWindowTextW(h, buf, 256)
+                ok = cls == "POEWindowClass" or buf.value.strip() in ("Path of Exile 2", "Path of Exile")
+            else:
+                ok = False                         # переключение окон / рабочий стол
+        except Exception:
+            ok = True
+    _front = (now, ok)
+    return ok
+
+
 def check_stacks_async():
     def work():
         global _stack_ok

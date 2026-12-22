@@ -558,17 +558,14 @@ class Dashboard:
         if key == "tablets":
             import tablet_market as M
             from paths import DATA_DIR
-            d = M.market_date(DATA_DIR)
-            src = tr("цены с трейда от {d}").format(d=d) if d else tr("цены по встроенной таблице")
+            src = M.market_text(DATA_DIR, "tablets") or tr("цены по встроенной таблице")
             farm = tr("пометка фарма включена") if self.cfg.get("tablet_farm", True) else tr("пометка фарма выключена")
             return (tr("наведи на табличку • {src}").format(src=src),
                     tr("Оценка при наведении курсора  •  {src}  •  {farm}").format(src=src, farm=farm))
         if key == "waystones":
             import tablet_market as M
             from paths import DATA_DIR
-            d = M.load(DATA_DIR)
-            src = tr("цены с трейда от {d}").format(d=M.market_date(DATA_DIR)) if d and d.get("waystones") \
-                else tr("цены карт появятся после ежедневного обновления")
+            src = M.market_text(DATA_DIR, "waystones") or tr("цены карт появятся после ежедневного обновления")
             return (tr("наведи на карту • {src}").format(src=src),
                     tr("Оценка при наведении курсора  •  {src}").format(src=src))
         rum = tr("слухи острова: да") if self.cfg.get("rumours", True) else tr("слухи острова: нет")
@@ -1246,6 +1243,9 @@ class Dashboard:
         ])
         c = T.card(body, tr("Цены карт"),
                    tr("Обновляются сами раз в сутки вместе с ценами табличек — по лотам трейда карт T14–T16."))
+        self.way_info = ttk.Label(c, text="", style="Muted.TLabel")
+        self.way_info.pack(anchor="w", pady=(4, 0))
+        self.refresh_tablets_info()
         c = T.card(body, tr("Экспедиция"))
         ttk.Checkbutton(c, text=tr("Помечать карты «для экспедиции»"),
                         variable=self.waystone_exp, command=self._save_overlay).pack(anchor="w")
@@ -1686,10 +1686,13 @@ class Dashboard:
     def refresh_tablets_info(self, msg=None):
         import tablet_market as M
         from paths import DATA_DIR
-        d = M.market_date(DATA_DIR)
         try:
-            self.tab_info.config(text=msg or (tr("с трейда от {d}").format(d=d) if d
-                                              else tr("пока по встроенной таблице")))
+            self.tab_info.config(text=msg or M.market_text(DATA_DIR, "tablets") or tr("пока по встроенной таблице"))
+        except Exception:
+            pass
+        try:
+            self.way_info.config(text=M.market_text(DATA_DIR, "waystones")
+                                 or tr("цены карт появятся после ежедневного обновления"))
         except Exception:
             pass
 

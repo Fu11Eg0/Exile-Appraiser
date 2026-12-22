@@ -23,6 +23,7 @@ from pathlib import Path
 
 from paths import DATA_DIR, FROZEN, RES_DIR
 from i18n import tr
+from status import game_front
 
 APP_DIR = DATA_DIR                      # настройки, кэш, лог, отладка
 CONFIG_FILE = DATA_DIR / "config.json"
@@ -976,7 +977,7 @@ class App:
                 if pos != last:
                     last, still_since = pos, now
                     continue
-                if now - still_since < 0.35 or done_at == pos:
+                if now - still_since < 0.35 or done_at == pos or not game_front():
                     continue
                 done_at = pos
                 rx, ry, rw, rh = self.cfg["region"]
@@ -1110,6 +1111,11 @@ class App:
                     continue
                 if now - still_since < 0.3 or done_at == pos:
                     continue
+                if not game_front():                       # игра не на переднем плане — экран не трогаем
+                    if shown_at:
+                        self.q.put(("tab_hide",))
+                        shown_at = None
+                    continue
                 done_at = pos
                 if sct is None:
                     sct = mss.mss()
@@ -1126,6 +1132,11 @@ class App:
                 img = np.ascontiguousarray(np.array(sct.grab({"left": x0, "top": y0, "width": x1 - x0,
                                                                "height": y1 - y0}))[:, :, :3])
                 sc = 1.5 if mon["height"] <= 1200 else 1.0
+                if T.tooltip_lines(img, mon["height"]) < T.TOOLTIP_MIN_LINES:
+                    if shown_at:                           # рядом с курсором нет подсказки предмета
+                        self.q.put(("tab_hide",))
+                        shown_at = None
+                    continue
                 memo = {}
 
                 def ocr_once(g):                           # один снимок — одно распознавание на оба вида
@@ -1202,7 +1213,7 @@ class App:
         self._exp_pos = 0.0
         while True:
             rect = getattr(self, "_exp_rect", None)
-            if not rect or self.shown_hits or not self.cfg.get("expedition", True):
+            if not rect or self.shown_hits or not self.cfg.get("expedition", True) or not game_front():
                 tracker.reset()
                 last_rect = None
                 time.sleep(0.15)
@@ -1259,6 +1270,8 @@ class App:
                     continue
                 always = self.cfg.get("auto_mode") == "always"
                 if not (always or request or getattr(self, "exp_shown", False)):
+                    continue
+                if not request and not game_front():   # сам по себе — только пока игра на переднем плане
                     continue
                 pos_snap = getattr(self, "_exp_pos", 0.0)   # положение списка в момент снимка экрана
                 screen, mx, my = self._grab_screen()
@@ -1425,6 +1438,9 @@ class App:
             # пока цены на экране — проверяем чаще, чтобы убрать их сразу после закрытия окна
             time.sleep(min(interval, 0.12) if self.shown_hits else interval)
             if not self.cfg.get("ritual", True):      # режим «Ритуал» выключен
+                prev = None
+                continue
+            if not game_front():                       # игра свёрнута / другое окно — ничего не снимаем
                 prev = None
                 continue
             mode = self.cfg.get("auto_mode", "after_hotkey")

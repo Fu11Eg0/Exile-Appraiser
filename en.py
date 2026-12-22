@@ -455,6 +455,8 @@ EN = {
     'слухи острова: да': 'island rumours: on',
     'слухи острова: нет': 'island rumours: off',
     'цены по встроенной таблице': 'prices from the built-in table',
+    'собрано {a} из {b}': '{a} of {b} collected',
+    'устарели: {n} дн. без обновления': 'outdated: {n} d without an update',
     'цены с трейда от {d}': 'trade prices from {d}',
     'Серая рамка «наведи ?» на неузнанных вещах (обычные базы без цены тоже её получат)': 'Grey “hover ?” frame on unidentified items (plain bases without a price get it too)',
     'Не узнан': 'Not identified',
