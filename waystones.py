@@ -212,7 +212,7 @@ def label(info, ev, fmt):
             stats.append(word.format(v=info[k]))
     tail = (" · " + " · ".join(stats[:2])) if stats else ""
     if not ev:
-        return head + tail + " · " + tr("цены карт: обнови цены с трейда")
+        return head + tail + " · " + tr("цен карт пока нет")
     if ev.get("from"):
         price = tr("от {p}").format(p=fmt(ev["lo"]))
     elif fmt(ev["lo"]) == fmt(ev["hi"]):

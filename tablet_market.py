@@ -1,10 +1,8 @@
-"""Цены табличек с трейда — подробно: по каждому ценному сочетанию модов берём 20 самых дешёвых лотов
-с мгновенным выкупом и запоминаем у каждого цену и силу главного мода (ролл).
+"""Цены табличек и карт с трейда — подробно: по каждому ценному сочетанию модов берём самые дешёвые лоты
+с мгновенным выкупом и запоминаем у каждого цену и силу модов.
 
-Программе на трейд ходить нельзя (сайт защищён от программ), поэтому поиски делает твой браузер:
-кнопка «Обновить цены табличек» копирует скрипт и открывает трейд, ты вставляешь его в консоль (F12),
-через несколько минут браузер скачивает файл poe2pricer_tablets.json, а программа сама его подхватывает
-из папки «Загрузки». Скрипт только ищет на трейде — ничего не покупает и не пишет продавцам.
+Собирает их раз в сутки сборщик на GitHub (market_collect.py, Actions → Market daily) — программа сама
+скачивает готовый market.json из ветки data репозитория (fetch_daily). Ни браузера, ни консоли.
 
 Оценка таблички (evaluate):
   • выбираем самое дорогое сочетание, все моды которого есть на табличке;
@@ -15,7 +13,6 @@
 """
 import json
 import logging
-import os
 import re
 import statistics
 import time
@@ -53,18 +50,12 @@ STAT_IDS = {
 NO_ROLL = {"undertaking", "treasure", "preservation", "azmeri", "champions", "reroll", "unstable_rares",
            "rogue_exile", "vaal_relic", "unique_rare_mod"}
 
-FILE_NAME = "poe2pricer_tablets"           # как называется скачанный файл (Chrome добавит « (1)»)
 MARKET_FILE = "tablets_market.json"        # куда программа его кладёт (папка настроек)
 STALE_DAYS = 3                             # старше — напоминаем обновить
 LISTINGS = 20                              # лотов на сочетание модов
 LISTINGS_RICH = 40                         # …на дорогое сочетание (от 0.3 div) — там цена скачет сильнее
 LISTINGS_SINGLE = 10                       # …на одиночный мод и нижнюю границу по редкости
 MAX_AGE_DAYS = 14                          # лот старше двух недель — «забытый», в расчёт не берём
-HOURLY = 60                                # минут между автообновлениями (вкладка трейда открыта)
-# Лимит трейда на поиски: 5 за 10 с, 15 за минуту, 30 за 5 минут и 600 за 6 часов (на IP — общий с твоим
-# браузером). Первый сбор — всё (~190 поисков), дальше каждый час — следующие HOURLY_BUDGET по кругу:
-# за 6 часов ~500 поисков, остаётся запас на твои собственные поиски на трейде.
-HOURLY_BUDGET = 55
 
 
 def key_mod(combo):
@@ -93,199 +84,8 @@ def queries(rules):
     return out
 
 
-def script(league, rules, hourly=True):
-    """JavaScript для консоли браузера на pathofexile.com: таблички + карты (вейстоуны).
-    hourly — повторять каждый час, пока вкладка открыта."""
-    import waystones as WS
-    q = json.dumps(queries(rules), ensure_ascii=False)
-    wq = json.dumps(WS.queries(), ensure_ascii=False)
-    return JS.replace("__LEAGUE__", json.dumps(league)).replace("__QUERIES__", q) \
-        .replace("__WQUERIES__", wq).replace("__FILE__", FILE_NAME) \
-        .replace("__HOURLY__", str(int(HOURLY if hourly else 0))).replace("__BUDGET__", str(HOURLY_BUDGET))
-
-
-JS = r"""// Exile Appraiser — цены табличек и карт. Только поиск на трейде: ничего не покупает и не пишет.
-(async () => {
-const LEAGUE = __LEAGUE__, Q = __QUERIES__, WQ = __WQUERIES__, HOURLY = __HOURLY__, BUDGET = __BUDGET__;
-const token = Date.now(); window.__exileAppraiser = token;     // вставили скрипт ещё раз — старый цикл остановится
-const box = document.getElementById('ea-box') || document.createElement('div');
-box.id = 'ea-box';
-box.style.cssText = 'position:fixed;z-index:99999;left:20px;bottom:20px;padding:12px 16px;background:#111;' +
-  'color:#eee;border:2px solid #c8a24a;font:14px sans-serif;max-width:460px';
-document.body.appendChild(box);
-const say = t => { box.textContent = 'Exile Appraiser: ' + t; };
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-const alive = () => window.__exileAppraiser === token;
-const letters = s => s.toLowerCase().replace(/[^a-z]+/g, '');
-const clean = s => (s || '').replace(/\[([^\]|]*\|)?([^\]]*)\]/g, '$2');
-const num = s => { const v = String(s || '').match(/-?\d+(\.\d+)?/); return v ? +v[0] : 0; };
-async function call(url, opt) {               // соблюдаем лимиты трейда по его же заголовкам
-  for (let i = 0; i < 6; i++) {
-    const r = await fetch(url, opt);
-    if (r.status === 429) { const w = +(r.headers.get('retry-after') || 60); say('пауза ' + w + ' с (лимит трейда)…'); await sleep((w + 2) * 1000); continue; }
-    const rules = (r.headers.get('x-rate-limit-ip') || '').split(','), st = (r.headers.get('x-rate-limit-ip-state') || '').split(',');
-    let wait = 0;
-    rules.forEach((rule, k) => { const [mx, per] = rule.split(':').map(Number), used = +(st[k] || '0').split(':')[0];
-      if (mx && used >= mx - 1) wait = Math.max(wait, per); });
-    const data = await r.json();
-    if (wait) { say('пауза ' + wait + ' с (лимит трейда)…'); await sleep((wait + 1) * 1000); }
-    return data;
-  }
-  throw new Error('трейд не отвечает');
-}
-async function search(body, n) {
-  const s = await call('/api/trade2/search/poe2/' + encodeURIComponent(LEAGUE),
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  const ids = (s.result || []).slice(0, n), items = [];
-  for (let i = 0; i < ids.length; i += 10) {
-    const f = await call('/api/trade2/fetch/' + ids.slice(i, i + 10).join(',') + '?query=' + s.id);
-    for (const x of (f.result || [])) if (x.listing && x.listing.price) items.push(x);
-  }
-  return { total: s.total || 0, items };
-}
-const when = x => (Date.parse(x.listing.indexed || '') / 1000) | 0;   // когда выставлен лот
-let cursor = 0;                                // часовые обновления идут по кругу: каждый раз следующие BUDGET поисков
-async function runOnce(first) {
-  const out = { version: 2, league: LEAGUE, date: new Date().toISOString(), partial: !first, results: {}, waystones: {} };
-  const ALL = Q.map(q => ['t', q]).concat(WQ.map(q => ['w', q]));
-  let pick = ALL;
-  if (!first) { pick = []; for (let i = 0; i < Math.min(BUDGET, ALL.length); i++) pick.push(ALL[(cursor + i) % ALL.length]);
-                cursor = (cursor + BUDGET) % ALL.length; }
-  const TQ = pick.filter(p => p[0] === 't').map(p => p[1]), WQS = pick.filter(p => p[0] === 'w').map(p => p[1]);
-  let n = 0;
-  const all = TQ.length + WQS.length;
-  for (const q of TQ) {
-    if (!alive()) return null;
-    n++; say(`${n}/${all}: ${q.id}`);
-    const body = { query: { status: { option: 'securable' }, type: q.type,
-        stats: [{ type: 'and', filters: q.stats.map(id => ({ id })) }],
-        filters: Object.assign({ misc_filters: { filters: { corrupted: { option: 'false' } } } },
-          q.rarity ? { type_filters: { filters: { rarity: { option: q.rarity } } } } : {}) }, sort: { price: 'asc' } };
-    try {
-      const { total, items } = await search(body, q.n);
-      const rows = [];
-      for (const x of items) {
-        const p = x.listing.price;
-        let roll = null;
-        if (q.key) for (const m of (x.item.explicitMods || [])) {
-          // мод — строка или {description, hash: "stat.explicit.stat_…"}; ищем по id характеристики
-          const raw = typeof m === 'string' ? m : (m.description || ''), hash = typeof m === 'string' ? '' : (m.hash || '');
-          const t = clean(raw);
-          if (hash === 'stat.' + q.key_stat || (!hash && letters(t).includes(letters(q.phrase)))) {
-            const v = t.match(/\d+(\.\d+)?/); if (v) roll = +v[0]; break; } }
-        const rolls = {};                       // сила каждого мода сочетания (для сравнения «не слабее»)
-        for (const m of (x.item.explicitMods || [])) {
-          if (typeof m === 'string') continue;
-          const k = q.roll_keys[m.hash]; if (!k) continue;
-          const v = (m.description || '').match(/\d+(\.\d+)?/); if (v) rolls[k] = +v[0]; }
-        rows.push([p.amount, p.currency, roll, rolls, when(x)]);
-      }
-      out.results[q.id] = { total, rows };
-    } catch (e) { out.results[q.id] = { error: String(e) }; }
-  }
-  // карты (вейстоуны): тир, сводка (редкость предметов, размер групп, редкость и эффективность монстров…)
-  for (const q of WQS) {
-    if (!alive()) return null;
-    n++; say(`${n}/${all}: карты ${q.id}`);
-    const mf = { map_tier: { min: q.tier, max: q.tier } };
-    for (const k in q.min) mf[k] = { min: q.min[k] };
-    const body = { query: { status: { option: 'securable' }, filters: {
-        type_filters: { filters: { category: { option: 'map.waystone' } } }, map_filters: { filters: mf } } },
-      sort: { price: 'asc' } };
-    try {
-      const { total, items } = await search(body, q.n);
-      const rows = [];
-      for (const x of items) {
-        const p = x.listing.price, pr = {};
-        for (const a of (x.item.properties || [])) pr[letters(clean(a.name))] = num(a.values && a.values[0] && a.values[0][0]);
-        rows.push([p.amount, p.currency, q.tier, pr.itemrarity || 0, pr.packsize || 0, pr.monsterrarity || 0,
-                   pr.monstereffectiveness || 0, pr.waystonedropchance || 0, pr.revivesavailable || 0,
-                   (x.item.explicitMods || []).length, x.item.corrupted ? 1 : 0, when(x)]);
-      }
-      out.waystones[q.id] = { total, rows };
-    } catch (e) { out.waystones[q.id] = { error: String(e) }; }
-  }
-  return out;
-}
-let first = true;
-while (alive()) {
-  const t0 = Date.now();
-  const out = await runOnce(first);
-  first = false;
-  if (!out) break;
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(out)], { type: 'application/json' }));
-  a.download = '__FILE__.json'; document.body.appendChild(a); a.click(); a.remove();
-  if (!HOURLY) { say('готово! Файл скачан — программа подхватит его сама. Эту вкладку можно закрыть.'); break; }
-  const next = new Date(t0 + HOURLY * 60000);
-  say('готово, цены отправлены в программу. Следующее обновление в ' + next.toTimeString().slice(0, 5) +
-      ' (часть поисков по кругу — чтобы не упереться в лимит трейда). Не закрывай эту вкладку, её можно свернуть.');
-  while (alive() && Date.now() < next.getTime()) await sleep(15000);
-}
-})();
-"""
-
-
-# ---------- импорт скачанного файла ----------
-def downloads_dir() -> Path:
-    if os.name == "nt":
-        try:
-            import ctypes
-            guid = ctypes.c_byte * 16
-            # FOLDERID_Downloads {374DE290-123F-4565-9164-39C4925E467B}
-            g = guid(*b"\x90\xe2\x4d\x37\x3f\x12\x65\x45\x91\x64\x39\xc4\x92\x5e\x46\x7b")
-            p = ctypes.c_wchar_p()
-            if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(p)) == 0:
-                path = Path(p.value)
-                ctypes.windll.ole32.CoTaskMemFree(p)
-                return path
-        except Exception:
-            pass
-    return Path.home() / "Downloads"
-
-
 def _valid(d):
     return isinstance(d, dict) and d.get("version") == 2 and isinstance(d.get("results"), dict)
-
-
-def check_downloads(app_dir: Path):
-    """Новый poe2pricer_tablets*.json в «Загрузках» → переносим в папку настроек. → дата или None."""
-    try:
-        files = sorted(downloads_dir().glob(FILE_NAME + "*.json"), key=lambda f: f.stat().st_mtime)
-    except OSError:
-        return None
-    got = None
-    for f in files:
-        try:
-            d = json.loads(f.read_text("utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not _valid(d):
-            continue
-        ok = sum(1 for r in list(d["results"].values()) + list((d.get("waystones") or {}).values()) if "rows" in r)
-        if ok:
-            # часовое обновление приносит часть поисков — дописываем к тому, что уже есть
-            old = None
-            try:
-                old = json.loads((app_dir / MARKET_FILE).read_text("utf-8"))
-            except (OSError, ValueError):
-                pass
-            if _valid(old) and old.get("league") == d.get("league"):
-                for sect in ("results", "waystones"):
-                    merged = dict(old.get(sect) or {})
-                    merged.update({k: v for k, v in (d.get(sect) or {}).items() if "rows" in v})
-                    d[sect] = merged
-            d.pop("partial", None)
-            (app_dir / MARKET_FILE).write_text(json.dumps(d, ensure_ascii=False), "utf-8")
-            got = d["date"]
-            log.info("Цены табличек и карт с трейда: обновлено %d поисков, %s", ok, d["date"])
-        try:
-            f.unlink()                 # файл программы, а не пользователя — убираем из «Загрузок»
-        except OSError:
-            pass
-    if got:
-        _cache.clear()
-    return got
 
 
 _cache = {}

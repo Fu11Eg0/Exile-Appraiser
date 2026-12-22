@@ -266,7 +266,7 @@ def tier_of(lo, hi, floor=False):
 
 def evaluate(info, db=None):
     """→ {'tier', 'lo', 'hi', 'combo': [ключи], 'date', …}. Сначала — по лотам с трейда (кнопка
-    «Обновить цены табличек»), с учётом силы мода; если их нет — по встроенной таблице."""
+    «Market daily» на GitHub), с учётом силы мода; если их нет — по встроенной таблице."""
     if db is not None:
         try:
             import tablet_market as M

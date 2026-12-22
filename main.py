@@ -81,7 +81,6 @@ DEFAULT_CONFIG = {
     "waystones": True,           # режим «Карты»: цена и оценка вейстоуна при наведении
     "waystone_exp": True,        # пометка «для экспедиции» на картах (8 модов, эффективность монстров)
     "waystone_danger": True,     # пометка «⚠ опасно»: монстры наносят доп. урон стихией / хаосом
-    "tablet_hourly": True,       # скрипт цен в браузере повторяет сбор каждый час, пока вкладка открыта
     "hover_price": True,         # окно ритуала: навёл на предмет без цены — цена по названию из тултипа             # таблички: оценка по тултипу при наведении (тайник, инвентарь)             # Экспедиция: оценка слухов острова в окне Uncharted Waters (логбук)
     "colors": {"jackpot": "#FFC832", "good": "#35E07A", "mid": "#8AB4F8", "trash": "#FF5050"},
     "label_font_size": 0,        # 0 — подбирается по размеру клетки
@@ -291,7 +290,6 @@ class App:
         status.check_stacks_async()
         self.root.after(50, self._poll)
         self.root.after(1500, self._status_tick)
-        self.root.after(6000, self._tab_market_poll)      # скачанный файл с ценами табличек
         threading.Thread(target=self._daily_market_loop, daemon=True).start()   # цены табличек и карт с GitHub
 
     def _status_tick(self):
@@ -574,7 +572,6 @@ class App:
                                 self.play_jackpot()
                             if r0.get("tier") == "jackpot":
                                 self._tab_jp = (r0["text"], time.time())
-                            self._tab_market_stale()
                         except Exception:
                             log.exception("Оценка таблички не показалась")
                 elif kind == "tab_hide":
@@ -698,54 +695,22 @@ class App:
         self.watching = False
         self.need_baseline = True  # в режиме always не показывать снова, пока окно не изменится
 
-    # ---------- цены табличек с трейда ----------
+    # ---------- цены табличек и карт с трейда ----------
     def tablet_refresh(self):
-        """Кнопка «Обновить цены табличек»: скрипт — в буфер обмена, трейд — в браузере.
-        Поиски делает браузер игрока (программу трейд не пускает), файл приходит в «Загрузки»."""
-        import webbrowser
+        """Кнопка «Проверить свежие цены»: сразу скачать ежедневный файл с GitHub (обычно — сам раз в 3 часа)."""
         import tablet_market as M
-        import tablets as T
-        from urllib.parse import quote
-        league = (self.db.league if self.db else None) or self.cfg.get("league") or "Standard"
-        rules, _ = T._load_rules()
-        hourly = bool(self.cfg.get("tablet_hourly", True))
-        js = M.script(league, rules, hourly=hourly)
-        self.root.clipboard_clear()
-        self.root.clipboard_append(js)
-        self.root.update()
-        webbrowser.open(f"https://www.pathofexile.com/trade2/search/poe2/{quote(league)}")
-        self._tab_wait_until = time.time() + 45 * 60
-        log.info("Обновление цен табличек и карт: скрипт скопирован, жду файл в «Загрузках»")
-        from toast import Toast
-        more = tr(" Дальше скрипт сам обновляет цены каждый час (по частям, чтобы не упереться в лимит трейда), "
-                  "пока вкладка трейда открыта — её можно свернуть. Если Chrome спросит про скачивание "
-                  "нескольких файлов — разреши. Пока идёт первый сбор, сам на трейде лучше не искать.") if hourly else ""
-        Toast(self.root, tr("Цены табличек и карт: скрипт скопирован"),
-              tr("В открывшемся трейде нажми F12 → вкладка Console → Ctrl+V → Enter "
-                 "(Chrome в первый раз попросит набрать allow pasting). Поиски идут ~35 минут, "
-                 "потом браузер скачает файл — программа подхватит его сама.") + more, seconds=45)
 
-    def _tab_market_poll(self):
-        import tablet_market as M
-        try:
-            got = M.check_downloads(APP_DIR)
-        except Exception:
-            log.exception("Цены табличек: импорт")
-            got = None
-        if got:
-            self._tab_wait_until = 0
-            from toast import Toast
-            first = not getattr(self, "_tab_got_once", False)
-            self._tab_got_once = True
-            if first:                                   # каждый час не надоедаем — только первый раз
-                Toast(self.root, tr("Цены табличек и карт обновлены"),
-                      tr("Таблички и карты теперь оцениваются по лотам с трейда."), seconds=8)
+        def run():
             try:
-                self.dashboard.refresh_tablets_info()
-            except Exception:
-                pass
-        waiting = time.time() < getattr(self, "_tab_wait_until", 0)
-        self.root.after(5000 if waiting else 60000, self._tab_market_poll)
+                league = (self.db.league if self.db else None) or self.cfg.get("league")
+                got = M.fetch_daily(APP_DIR, self.cfg.get("update_repo") or "", league)
+                msg = tr("Скачаны цены от {d}.").format(d=M.market_date(APP_DIR)) if got else \
+                    tr("У тебя уже самые свежие цены (от {d}).").format(d=M.market_date(APP_DIR) or "—")
+            except Exception as e:
+                log.info("Цены табличек и карт с GitHub: %s", e)
+                msg = tr("Не удалось скачать: нет связи с GitHub. Программа попробует сама позже.")
+            self.root.after(0, lambda: self._daily_market_got(msg))
+        threading.Thread(target=run, daemon=True).start()
 
     def _daily_market_loop(self):
         """Ежедневный файл цен табличек и карт (собирается на GitHub): при запуске и потом каждые 3 часа.
@@ -762,27 +727,12 @@ class App:
                 log.info("Цены табличек и карт с GitHub недоступны: %s", e)
             time.sleep(3 * 3600)
 
-    def _daily_market_got(self):
+    def _daily_market_got(self, msg=None):
         try:
-            self.dashboard.refresh_tablets_info()
+            self.dashboard.refresh_tablets_info(msg)
             self.dashboard.refresh_modes()
         except Exception:
             pass
-
-    def _tab_market_stale(self):
-        """Цен с трейда нет или им больше 3 дней — напоминаем (не чаще раза в сутки)."""
-        import tablet_market as M
-        d = M.load(APP_DIR)
-        if d and M.age_days(d) < M.STALE_DAYS:
-            return
-        if time.time() - float(self.cfg.get("_tab_stale_warned", 0) or 0) < 86400:
-            return
-        self.cfg["_tab_stale_warned"] = time.time()
-        self.save()
-        from toast import Toast
-        Toast(self.root, tr("Цены табличек — по встроенной таблице"),
-              tr("Чтобы считать точнее (по свежим лотам и силе модов), обнови цены с трейда."),
-              button=tr("Обновить"), on_click=self.tablet_refresh, seconds=12)
 
     def _warn_stale(self):
         """Цены давно не обновлялись (poe.ninja не отвечает) — предупреждаем, не чаще раза в 15 минут."""

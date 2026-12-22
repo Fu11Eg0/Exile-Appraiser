@@ -485,7 +485,6 @@ class Dashboard:
         self.hover_price = tk.BooleanVar(value=g("hover_price", True))
         self.tablet_farm = tk.BooleanVar(value=g("tablet_farm", True))
         self.tablet_farm_exp = tk.BooleanVar(value=g("tablet_farm_exp", True))
-        self.tablet_hourly = tk.BooleanVar(value=g("tablet_hourly", True))
         self.waystone_exp = tk.BooleanVar(value=g("waystone_exp", True))
         self.waystone_danger = tk.BooleanVar(value=g("waystone_danger", True))
         self.mark_unknown = tk.BooleanVar(value=g("mark_unknown", False))
@@ -569,7 +568,7 @@ class Dashboard:
             from paths import DATA_DIR
             d = M.load(DATA_DIR)
             src = tr("цены с трейда от {d}").format(d=M.market_date(DATA_DIR)) if d and d.get("waystones") \
-                else tr("цен карт пока нет — обнови")
+                else tr("цены карт появятся после ежедневного обновления")
             return (tr("наведи на карту • {src}").format(src=src),
                     tr("Оценка при наведении курсора  •  {src}").format(src=src))
         rum = tr("слухи острова: да") if self.cfg.get("rumours", True) else tr("слухи острова: нет")
@@ -1164,24 +1163,16 @@ class Dashboard:
         ])
 
         c = T.card(body, tr("Цены табличек и карт"),
-                   tr("Без обновления таблички оцениваются по встроенной таблице. Кнопка ниже собирает свежие "
-                      "лоты с трейда по каждому ценному сочетанию модов (и по картам). Программу трейд не пускает, "
-                      "поэтому поиски делает твой браузер: скрипт копируется, ты вставляешь его в консоль "
-                      "(F12 → Console → Ctrl+V → Enter). Скрипт только ищет — ничего не покупает и никому "
-                      "не пишет. В расчёт идут только лоты с мгновенным выкупом не старше двух недель; "
-                      "один подозрительно дешёвый лот (приманка, опечатка) отбрасывается."))
+                   tr("Обновляются сами раз в сутки: цены собираются по лотам трейда с мгновенным выкупом "
+                      "(по каждому ценному сочетанию модов и по картам) и скачиваются программой с GitHub. "
+                      "Ничего запускать не нужно. Лоты старше двух недель и подозрительно дешёвые "
+                      "(приманки, опечатки) в расчёт не идут."))
         row = ttk.Frame(c, style="Card.TFrame")
         row.pack(fill="x", pady=(4, 0))
-        ttk.Button(row, text=tr("Обновить цены табличек и карт"), style="Accent.TButton",
+        ttk.Button(row, text=tr("Проверить свежие цены"),
                    command=lambda: self.app.tablet_refresh()).pack(side="left")
         self.tab_info = ttk.Label(row, text="", style="Muted.TLabel")
         self.tab_info.pack(side="left", padx=10)
-        ttk.Checkbutton(c, text=tr("Обновлять каждый час сам, пока вкладка трейда открыта (её можно свернуть)"),
-                        variable=self.tablet_hourly, command=self._save_overlay).pack(anchor="w", pady=(8, 0))
-        ttk.Label(c, text=tr("У трейда лимит поисков (600 за 6 часов — общий с твоим браузером), поэтому первый "
-                             "сбор берёт всё (~35 минут), а дальше каждый час — следующую часть по кругу: полный "
-                             "круг за ~3–4 часа. Пока идёт первый сбор, сам на трейде лучше не искать."),
-                  style="Muted.TLabel", wraplength=640, justify="left").pack(anchor="w", padx=(24, 0))
         self.refresh_tablets_info()
 
         c = T.card(body, tr("Фарм Irradiated"),
@@ -1254,10 +1245,7 @@ class Dashboard:
                "эффективность монстров, потом редкость монстров."),
         ])
         c = T.card(body, tr("Цены карт"),
-                   tr("Собираются тем же скриптом, что и цены табличек (страница «Таблички» → «Обновить цены "
-                      "табличек и карт»). Карты T14–T16."))
-        ttk.Button(c, text=tr("Обновить цены табличек и карт"), style="Accent.TButton",
-                   command=lambda: self.app.tablet_refresh()).pack(anchor="w", pady=(4, 0))
+                   tr("Обновляются сами раз в сутки вместе с ценами табличек — по лотам трейда карт T14–T16."))
         c = T.card(body, tr("Экспедиция"))
         ttk.Checkbutton(c, text=tr("Помечать карты «для экспедиции»"),
                         variable=self.waystone_exp, command=self._save_overlay).pack(anchor="w")
@@ -1695,12 +1683,13 @@ class Dashboard:
         except Exception:
             pass
 
-    def refresh_tablets_info(self):
+    def refresh_tablets_info(self, msg=None):
         import tablet_market as M
         from paths import DATA_DIR
         d = M.market_date(DATA_DIR)
         try:
-            self.tab_info.config(text=tr("с трейда от {d}").format(d=d) if d else tr("пока по встроенной таблице"))
+            self.tab_info.config(text=msg or (tr("с трейда от {d}").format(d=d) if d
+                                              else tr("пока по встроенной таблице")))
         except Exception:
             pass
 
@@ -1726,7 +1715,6 @@ class Dashboard:
         self.cfg["hover_price"] = bool(self.hover_price.get())
         self.cfg["tablet_farm"] = bool(self.tablet_farm.get())
         self.cfg["tablet_farm_exp"] = bool(self.tablet_farm_exp.get())
-        self.cfg["tablet_hourly"] = bool(self.tablet_hourly.get())
         self.cfg["waystone_exp"] = bool(self.waystone_exp.get())
         self.cfg["waystone_danger"] = bool(self.waystone_danger.get())
         self.cfg["mark_unknown"] = bool(self.mark_unknown.get())
