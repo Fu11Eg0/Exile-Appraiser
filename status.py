@@ -96,7 +96,7 @@ def compute(app):
         rows.append(("window", tr("Окно ритуала"), "bad", tr("не выбрано — нажми «Выбрать область вручную»")))
 
     if not cfg.get("read_stacks", True):
-        rows.append(("stacks", tr("Стопки"), "off", tr("выключено в настройках оверлея")))
+        rows.append(("stacks", tr("Стопки"), "off", tr("выключено во вкладке «Ритуал»")))
     elif _stack_ok is None:
         rows.append(("stacks", tr("Стопки"), "off", tr("проверяется…")))
     elif _stack_ok:

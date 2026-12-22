@@ -26,7 +26,8 @@ from matcher import Matcher, composite  # noqa: E402
 COLS_FOR_ITEMS = 5   # как в игре: предметы слева, справа пустые клетки
 NAVY = (25, 3, 3)    # фон ячейки с предметом (BGR), замерен по скриншоту
 RED = (3, 3, 38)     # фон клетки, когда на предмет не хватает трибьюта (замерен по скриншоту 21.12.2026)
-RED_TINT = np.array([0.55, 0.55, 0.85], np.float32)   # как игра притемняет картинку на красном фоне
+RED_TINT = np.array([0.4, 0.4, 0.7], np.float32)   # как игра притемняет картинку на красном фоне (с запасом:
+# в игре бывает темнее, чем в среднем — Screamcatcher 21.12.2026 совпал лишь на 0.65)
 
 
 def load_entries():
@@ -52,6 +53,11 @@ def render_window(bg, grid, items, m, occlude, rng):
         if occlude == "red":   # не хватает трибьюта: клетка красная, картинка притемнена и с красным оттенком
             art = art.copy()
             art[:, :, :3] = (art[:, :, :3].astype(np.float32) * RED_TINT).clip(0, 255).astype(np.uint8)
+        elif occlude == "faded":   # блёклая картинка (так игра показала Ungil's Harmony 21.12.2026)
+            art = art.copy()
+            col = art[:, :, :3].astype(np.float32)
+            col = (col * 0.3 + col.mean(2, keepdims=True) * 0.7) * 0.55
+            art[:, :, :3] = cv2.GaussianBlur(col, (3, 3), 0.8).clip(0, 255).astype(np.uint8)
         a = art[:, :, 3:4].astype(np.float32) / 255
         roi = img[y:y + h, x:x + w].astype(np.float32)
         img[y:y + h, x:x + w] = (art[:, :, :3] * a + roi * (1 - a)).astype(np.uint8)
@@ -114,12 +120,13 @@ def main():
         f.unlink()
 
     rng = np.random.default_rng(7)
-    report = {"clean": {}, "deferred": {}, "cursor": {}, "red": {}}
+    report = {"clean": {}, "deferred": {}, "cursor": {}, "red": {}, "faded": {}}
     false_pos = []
     done = 0
     # под курсором проверяем только предметы от 2 клеток: омен 1x1 курсор закрывает почти целиком
     big = [k for k in order if m.templates[k].cw * m.templates[k].ch >= 2]
-    passes = [("clean", windows), ("deferred", windows), ("cursor", pack(m, big, rows)), ("red", windows)]
+    passes = [("clean", windows), ("deferred", windows), ("cursor", pack(m, big, rows)), ("red", windows),
+              ("faded", windows)]
     total = sum(len(w) for _, w in passes)
     print(f"Предметов: {len(m.templates)}, окон для проверки: {total} ({len(passes)} прохода)")
     for mode, wins in passes:
@@ -129,6 +136,8 @@ def main():
             g = grid if mode != "clean" else (m.grid(img, c) or grid)
             hits = m.scan(img, g["cell"], 0.8, grid=g)
             hits += m.find_occluded(img, g, hits)
+            hits = m.refine_small(img, hits, g)
+            hits += m.find_leftovers(img, g, hits)      # как в программе: добор неузнанных клеток
             for idx, i, j in items:
                 t = m.templates[idx]
                 x, y = int(round(grid["ox"] + i * c)), int(round(grid["oy"] + j * c))
@@ -155,7 +164,8 @@ def main():
              f"{time.time() - t_start:.0f} с", ""]
     for mode, title in (("clean", "Обычный вид"), ("deferred", "Отложенный предмет (рамка + значок)"),
                         ("cursor", "Под курсором мыши (предметы от 2 клеток)"),
-                        ("red", "На красном фоне (не хватает трибьюта)")):
+                        ("red", "На красном фоне (не хватает трибьюта)"),
+                        ("faded", "Блёклая картинка (серая, притемнённая)")):
         r = report[mode]
         ok = sum(1 for v in r.values() if v[0] == "ok")
         lines.append(f"== {title}: распознано {ok} из {len(r)} ({ok / max(1, len(r)) * 100:.1f}%)")

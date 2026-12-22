@@ -1,4 +1,4 @@
-"""Иконка в трее (возле часов) и рисунок иконки: череп лося с рогами-лопатами."""
+"""Иконка в трее (возле часов) и рисунок иконки программы: ценник-руна (Exile Appraiser)."""
 import logging
 import threading
 from pathlib import Path
@@ -6,81 +6,72 @@ from i18n import tr
 
 log = logging.getLogger("tray")
 
-BONE = (232, 220, 192, 255)
-BONE_SHADE = (196, 180, 148, 255)
-ANTLER = (222, 204, 166, 255)
-ANTLER_SHADE = (176, 156, 118, 255)
-HOLE = (24, 18, 16, 255)
-BG = (22, 24, 29, 255)
-GOLD = (217, 164, 65, 255)
-EMBER = (200, 60, 40, 255)
-
-
-def _mirror(pts):
-    return [(1024 - x, y) for x, y in pts]
-
-
-def _draw_antler(d, side, fill, dy=0, dx=0):
-    """Рог лося: ствол + широкая «лопата» + скруглённые отростки (координаты 0..1024)."""
-    f = (lambda pts: _mirror(pts)) if side == "left" else (lambda pts: pts)
-    sh = lambda pts: [(x + dx, y + dy) for x, y in f(pts)]
-    # ствол
-    d.line(sh([(560, 390), (610, 350), (660, 330)]), fill=fill, width=46, joint="curve")
-    # лопата: гладкий широкий лист, загнутый вверх
-    palm = [(630, 360), (700, 352), (780, 330), (850, 292), (905, 240), (930, 196),
-            (900, 170), (840, 176), (770, 186), (700, 206), (650, 240), (620, 290)]
-    d.polygon(sh(palm), fill=fill)
-    # отростки по верхнему краю лопаты: толстые линии со скруглёнными кончиками
-    import math
-    for (x0, y0), (x1, y1) in [((665, 250), (650, 178)), ((720, 214), (716, 136)),
-                               ((780, 196), (794, 118)), ((838, 186), (866, 116)),
-                               ((890, 190), (936, 140)), ((918, 214), (970, 200))]:
-        (ax, ay), (bx, by) = sh([(x0, y0)])[0], sh([(x1, y1)])[0]
-        L = math.hypot(bx - ax, by - ay)
-        nx, ny = -(by - ay) / L, (bx - ax) / L          # нормаль к отростку
-        wb, wt = 26, 8                                  # толщина у основания и у кончика
-        d.polygon([(ax + nx * wb, ay + ny * wb), (bx + nx * wt, by + ny * wt),
-                   (bx - nx * wt, by - ny * wt), (ax - nx * wb, ay - ny * wb)], fill=fill)
-        d.ellipse((bx - wt, by - wt, bx + wt, by + wt), fill=fill)
 
 
 def make_icon_image(size=64):
+    """Иконка Exile Appraiser: ценник-руна — тёмная бронза, золотая кайма и светящаяся руна."""
+    import math
     from PIL import Image, ImageDraw, ImageFilter
     S = 1024
-    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
     small = size <= 32
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    ang = math.radians(45)                        # ценник по диагонали: острый конец вверх-влево
+    cx, cy = 512, 512
 
-    # фон: тёмный круг с золотым кольцом (как ритуальные метки в игре)
-    ring = 60 if small else 34
-    d.ellipse((40, 90, S - 40, S - 10), fill=BG, outline=GOLD, width=ring)
-
-    # рога: тень, затем кость
-    for side in ("left", "right"):
-        _draw_antler(d, side, ANTLER_SHADE, dy=12, dx=6 if side == "right" else -6)
-        _draw_antler(d, side, ANTLER)
-
-    # череп лося: широкий лоб, скулы, длинная морда с широким носом
-    d.ellipse((380, 300, 644, 540), fill=BONE)                              # лоб
-    d.polygon([(372, 470), (420, 430), (604, 430), (652, 470),             # скулы
-               (612, 530), (412, 530)], fill=BONE)
-    d.polygon([(418, 500), (606, 500), (580, 720), (590, 820),             # морда
-               (512, 900), (434, 820), (444, 720)], fill=BONE)
-    d.polygon([(560, 520), (606, 500), (580, 720), (590, 820), (540, 860), (556, 700)],
-              fill=BONE_SHADE)                                              # тень справа
-    d.ellipse((432, 790, 592, 910), fill=BONE)                              # широкий нос лося
-
-    # глазницы с угольками, носовые отверстия, трещина на лбу
-    d.polygon([(400, 466), (480, 448), (494, 500), (438, 520)], fill=HOLE)
-    d.polygon([(624, 466), (544, 448), (530, 500), (586, 520)], fill=HOLE)
-    d.ellipse((438, 470, 462, 494), fill=EMBER)
-    d.ellipse((562, 470, 586, 494), fill=EMBER)
-    d.ellipse((462, 820, 502, 872), fill=HOLE)
-    d.ellipse((522, 820, 562, 872), fill=HOLE)
-    if not small:
-        d.line([(512, 318), (500, 368), (520, 410), (508, 450)], fill=BONE_SHADE, width=9, joint="curve")
-
-    img = img.filter(ImageFilter.SMOOTH)
+    def rot(pts):
+        out = []
+        for x, y in pts:
+            dx, dy = x - cx, y - cy
+            out.append((cx + dx * math.cos(ang) - dy * math.sin(ang), cy + dx * math.sin(ang) + dy * math.cos(ang)))
+        return out
+    # контур ценника (до поворота — горизонтальный, острый конец слева)
+    L, R, T, B = 40, 1010, 300, 724
+    tip = 250 if small else 270
+    tag = [(L, (T + B) / 2), (tip, T), (R - 40, T), (R, T + 40), (R, B - 40), (R - 40, B), (tip, B)]
+    d = ImageDraw.Draw(img)
+    # тень
+    shadow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).polygon([(x + 18, y + 26) for x, y in rot(tag)], fill=(0, 0, 0, 150))
+    img = Image.alpha_composite(img, shadow.filter(ImageFilter.GaussianBlur(18)))
+    d = ImageDraw.Draw(img)
+    gold = (226, 172, 72, 255)
+    d.polygon(rot(tag), fill=gold)                                    # кайма
+    inset = 46 if small else 34
+    inner = [(L + inset * 1.9, (T + B) / 2), (tip + inset * 0.5, T + inset), (R - 40 - inset * 0.4, T + inset),
+             (R - inset, T + 40 + inset * 0.4), (R - inset, B - 40 - inset * 0.4), (R - 40 - inset * 0.4, B - inset),
+             (tip + inset * 0.5, B - inset)]
+    d.polygon(rot(inner), fill=(46, 34, 26, 255))                     # тёмная бронза
+    # лёгкий объём: верхняя половина светлее
+    hi = [p for p in inner]
+    top = [hi[0], hi[1], hi[2], hi[3], (R - inset, (T + B) / 2), (L + inset * 1.9, (T + B) / 2)]
+    d.polygon(rot(top), fill=(64, 47, 34, 255))
+    # отверстие у острого конца
+    hx, hy = rot([(tip - 20, (T + B) / 2)])[0]
+    r = 54 if small else 46
+    d.ellipse((hx - r - 16, hy - r - 16, hx + r + 16, hy + r + 16), fill=gold)
+    d.ellipse((hx - r, hy - r, hx + r, hy + r), fill=(0, 0, 0, 0))
+    # руна (угловатый знак, как на рунах Aldur): вертикаль + две «ветви» + ромб
+    gx, gy = rot([((R + tip) / 2 + 40, (T + B) / 2)])[0]
+    w = 34 if not small else 52
+    glow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    g = ImageDraw.Draw(glow)
+    rune = [
+        [(gx, gy - 170), (gx, gy + 170)],
+        [(gx, gy - 170), (gx + 110, gy - 70)],
+        [(gx, gy - 50), (gx - 110, gy - 150)],
+        [(gx - 95, gy + 75), (gx, gy + 170), (gx + 95, gy + 75)],
+    ]
+    if small:
+        rune = rune[:2] + rune[3:]
+    for seg in rune:
+        g.line(seg, fill=(255, 150, 40, 255), width=w + 34, joint="curve")
+    glow = glow.filter(ImageFilter.GaussianBlur(26 if not small else 18))
+    img = Image.alpha_composite(img, glow)
+    d = ImageDraw.Draw(img)
+    for seg in rune:
+        d.line(seg, fill=(255, 214, 120, 255), width=w, joint="curve")
+        for p in seg[::max(1, len(seg) - 1)]:
+            d.ellipse((p[0] - w / 2, p[1] - w / 2, p[0] + w / 2, p[1] + w / 2), fill=(255, 214, 120, 255))
     return img.resize((size, size), Image.LANCZOS)
 
 
@@ -134,7 +125,7 @@ class Tray:
             log.warning("Иконка в трее не запустилась: %s", e)
 
     def _create(self, pystray, menu):
-        self.icon = pystray.Icon("poe2_ritual_pricer", make_icon_image(64), "PoE 2 Ritual Pricer — by Fu11Eg0", menu)
+        self.icon = pystray.Icon("exile_appraiser", make_icon_image(64), "Exile Appraiser — by Fu11Eg0", menu)
         threading.Thread(target=self.icon.run, daemon=True).start()
 
     def set_state(self, state, text=""):
@@ -144,14 +135,14 @@ class Tray:
         self.state = state
         try:
             self.icon.icon = state_icon(state)
-            self.icon.title = "PoE 2 Ritual Pricer — " + text if text else "PoE 2 Ritual Pricer — by Fu11Eg0"
+            self.icon.title = "Exile Appraiser — " + text if text else "Exile Appraiser — by Fu11Eg0"
         except Exception as e:
             log.debug("Иконка трея не обновилась: %s", e)
 
     def notify(self, text):
         try:
             if self.icon:
-                self.icon.notify(text, "PoE 2 Ritual Pricer")
+                self.icon.notify(text, "Exile Appraiser")
         except Exception:
             pass
 

@@ -115,7 +115,9 @@ def apply(root: tk.Misc):
     st.map("TButton", background=[("pressed", BORDER), ("active", ACTIVE)],
            bordercolor=[("focus", GOLD_DIM)])
     st.configure("Accent.TButton", background=GOLD, foreground=ON_GOLD, font=FONT_B)
-    st.map("Accent.TButton", background=[("pressed", GOLD_DIM), ("active", GOLD_HOT)])
+    st.map("Accent.TButton", background=[("disabled", PANEL_2), ("pressed", GOLD_DIM), ("active", GOLD_HOT)],
+           foreground=[("disabled", OFF)])
+    st.map("TButton", foreground=[("disabled", OFF)])
     st.configure("Key.TButton", background=PANEL_2, foreground=GOLD, font=FONT_B, padding=(10, 5),
                  width=18)
     st.map("Key.TButton", background=[("active", ACTIVE)])
@@ -125,7 +127,7 @@ def apply(root: tk.Misc):
     for w in ("TCheckbutton", "TRadiobutton"):
         st.configure(w, background=PANEL, foreground=TEXT, indicatorbackground=PANEL_2,
                      indicatorforeground=GOLD, padding=(2, 3))
-        st.map(w, background=[("active", PANEL)], foreground=[("active", GOLD)],
+        st.map(w, background=[("active", PANEL)], foreground=[("disabled", OFF), ("active", GOLD)],
                indicatorbackground=[("selected", PANEL_2), ("active", BORDER)])
     st.configure("TSpinbox", fieldbackground=PANEL_2, foreground=TEXT, arrowsize=12, padding=4)
     st.configure("TCombobox", fieldbackground=PANEL_2, foreground=TEXT, padding=4)
@@ -213,3 +215,40 @@ class ScrollFrame(ttk.Frame):
     def _wheel(self, e):
         if self.bar.winfo_ismapped():
             self.canvas.yview_scroll(int(-e.delta / 120) or (-1 if e.delta > 0 else 1), "units")
+
+
+class Toggle(tk.Canvas):
+    """Переключатель-«таблетка» (вкл/выкл) — для главных режимов программы."""
+    W, H = 46, 24
+
+    def __init__(self, parent, variable: tk.BooleanVar, command=None, bg=None):
+        super().__init__(parent, width=self.W, height=self.H, bg=bg or PANEL, highlightthickness=0, bd=0,
+                         cursor="hand2")
+        self.var, self.command = variable, command
+        self.bind("<Button-1>", self._click)
+        self._trace = variable.trace_add("write", lambda *_: self.draw())
+        self.bind("<Destroy>", lambda e: self._untrace())
+        self.draw()
+
+    def _untrace(self):
+        try:
+            self.var.trace_remove("write", self._trace)
+        except Exception:
+            pass
+
+    def _click(self, _e=None):
+        self.var.set(not self.var.get())
+        if self.command:
+            self.command()
+
+    def draw(self):
+        self.delete("all")
+        on = bool(self.var.get())
+        w, h, r = self.W, self.H, self.H / 2
+        fill = GOLD if on else OFF
+        self.create_oval(0, 0, h, h, fill=fill, outline=fill)
+        self.create_oval(w - h, 0, w, h, fill=fill, outline=fill)
+        self.create_rectangle(r, 0, w - r, h, fill=fill, outline=fill)
+        x = w - r if on else r
+        knob = BG if on else TEXT
+        self.create_oval(x - r + 3, 3, x + r - 3, h - 3, fill=knob, outline=knob)

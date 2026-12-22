@@ -26,6 +26,6 @@ echo Запускай ПОСЛЕ того, как опубликовал рел�
 echo.
 pause
 "%PY%" make_release.py sign-setup
-if exist dist\PoE2RitualPricer-Setup-*.exe.sig (start "" explorer dist)
+if exist dist\ExileAppraiser-Setup-*.exe.sig (start "" explorer dist)
 pause
 exit /b 0

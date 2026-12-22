@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-echo === Установка PoE 2 Ritual Pricer ===
+echo === Установка Exile Appraiser ===
 
 if not exist ".venv\Scripts\python.exe" (
   echo Создаю окружение Python...
@@ -30,15 +30,15 @@ echo Создаю ярлыки на рабочем столе и в меню П�
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$ws = New-Object -ComObject WScript.Shell;" ^
   "foreach ($dir in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {" ^
-  "  $s = $ws.CreateShortcut((Join-Path $dir 'PoE2 Ritual Pricer.lnk'));" ^
+  "  $s = $ws.CreateShortcut((Join-Path $dir 'Exile Appraiser.lnk'));" ^
   "  $s.TargetPath = (Join-Path (Get-Location) '.venv\Scripts\pythonw.exe');" ^
   "  $s.Arguments = 'main.py';" ^
   "  $s.WorkingDirectory = (Get-Location).Path;" ^
   "  $s.IconLocation = (Join-Path (Get-Location) 'icon.ico');" ^
-  "  $s.Description = 'PoE 2 Ritual Price Checker';" ^
+  "  $s.Description = 'Exile Appraiser — price overlay for Path of Exile 2';" ^
   "  $s.Save() }"
 
 echo.
-echo Готово! Запускай через ярлык "PoE2 Ritual Pricer" на рабочем столе.
+echo Готово! Запускай через ярлык "Exile Appraiser" на рабочем столе.
 echo Программа работает без окна: её иконка появится возле часов.
 pause

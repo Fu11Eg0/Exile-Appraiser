@@ -11,7 +11,7 @@ import requests
 log = logging.getLogger("prices")
 
 BASE = "https://poe.ninja/poe2/api/economy"
-HEADERS = {"User-Agent": "PoE2RitualPricer/1.0 (personal overlay tool)"}
+HEADERS = {"User-Agent": "ExileAppraiser/1.0 (personal overlay tool)"}
 # Иконки качаем только с серверов poe.ninja и Path of Exile (адреса приходят из ответа poe.ninja)
 ICON_HOSTS = ("poe.ninja", "poecdn.com", "pathofexile.com")
 MAX_ICON_BYTES = 2 * 1024 * 1024

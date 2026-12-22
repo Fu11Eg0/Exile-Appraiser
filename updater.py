@@ -1,7 +1,7 @@
 """Обновления с GitHub Releases — только с проверкой подписи.
 
 Как защищено:
-- Каждый релиз — архив poe2_ritual_pricer.zip + подпись poe2_ritual_pricer.zip.sig (Ed25519).
+- Каждый релиз — архив exile_appraiser.zip + подпись exile_appraiser.zip.sig (Ed25519).
 - Подпись проверяется открытым ключом update_key.pub, который УЖЕ лежит в установленной программе.
   Закрытый ключ хранится только у автора (вне репозитория). Даже если взломают GitHub-аккаунт
   или подменят файл по дороге, без закрытого ключа фальшивое обновление не установится.
@@ -33,17 +33,17 @@ log = logging.getLogger("updater")
 from paths import FROZEN, RES_DIR, SRC_DIR
 
 APP_DIR = SRC_DIR
-ASSET = "poe2_ritual_pricer.zip"
+ASSET = "exile_appraiser.zip"
 ALLOWED_HOSTS = {"api.github.com", "github.com", "objects.githubusercontent.com",
                  "release-assets.githubusercontent.com", "codeload.github.com"}
 MAX_SIZE = 50 * 1024 * 1024
 MAX_SETUP = 400 * 1024 * 1024      # установщик со всеми библиотеками заметно больше архива
-SETUP_RE = re.compile(r"^PoE2RitualPricer-Setup-[\d.]+\.exe$")
+SETUP_RE = re.compile(r"^ExileAppraiser-Setup-[\d.]+\.exe$")
 # Какие файлы можно заменить обновлением (всё остальное в архиве игнорируется)
 ALLOWED_FILES = re.compile(r"^[\w\-]+\.(py|bat|md|txt|png)$|^VERSION$|^update_key\.pub$|^LICENSE$|^tablets_market_default\.json$")
 NEVER_TOUCH = {"config.json", "app.log", "selftest_report.txt"}
 REPO_RE = re.compile(r"^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+$")
-HEADERS = {"User-Agent": "PoE2RitualPricer-updater", "Accept": "application/vnd.github+json"}
+HEADERS = {"User-Agent": "ExileAppraiser-updater", "Accept": "application/vnd.github+json"}
 
 
 class UpdateError(Exception):
@@ -83,7 +83,7 @@ def check(repo: str) -> dict | None:
     """Возвращает {version, notes, zip_url, sig_url} если на GitHub есть версия новее, иначе None."""
     repo = (repo or "").strip()
     if not REPO_RE.match(repo):
-        raise UpdateError("Укажи репозиторий в виде владелец/название, например username/poe2-ritual-pricer")
+        raise UpdateError("Укажи репозиторий в виде владелец/название, например username/Exile-Appraiser")
     info = json.loads(_get(f"https://api.github.com/repos/{repo}/releases/latest"))
     tag = info.get("tag_name", "")
     if _vtuple(tag) <= _vtuple(local_version()):
@@ -111,7 +111,7 @@ def install_setup(info: dict) -> Path:
     data = _get(info["setup_url"], limit=MAX_SETUP)
     sig = _get(info["setup_sig_url"])
     verify(data, sig)                        # не совпала — исключение, ничего не запускаем
-    path = Path(tempfile.gettempdir()) / f"PoE2RitualPricer-Setup-{info['version']}.exe"
+    path = Path(tempfile.gettempdir()) / f"ExileAppraiser-Setup-{info['version']}.exe"
     path.write_bytes(data)
     if path.read_bytes() != data:            # файл на диске подменили между записью и запуском
         raise UpdateError("Файл установщика изменился после проверки")
@@ -146,7 +146,7 @@ def install(data: bytes, new_version: str, app_dir: Path = APP_DIR) -> bool:
                 raise UpdateError(f"Подозрительный путь в архиве: {info.filename}")
             name = parts[-1]
             if len(parts) > 2 or name in NEVER_TOUCH or not ALLOWED_FILES.match(name):
-                continue  # берём только файлы программы из корня архива / папки poe2_ritual_pricer
+                continue  # берём только файлы программы из корня архива / папки exile_appraiser
             if info.file_size > MAX_SIZE:
                 raise UpdateError("Слишком большой файл в архиве")
             files[name] = z.read(info)

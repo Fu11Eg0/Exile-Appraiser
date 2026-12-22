@@ -66,7 +66,37 @@ UNIQUE_LABELS = {
     "UniqueSanctumRelics": tr("Уники: реликвии"), "UniqueTablets": tr("Уники: таблички"),
 }
 
-STARTUP_LNK = Path(os.environ.get("APPDATA", "")) / "Microsoft/Windows/Start Menu/Programs/Startup/PoE2 Ritual Pricer.lnk"
+STARTUP_LNK = Path(os.environ.get("APPDATA", "")) / "Microsoft/Windows/Start Menu/Programs/Startup/Exile Appraiser.lnk"
+# программа называлась PoE2 Ritual Pricer (и exe лежал в другой папке): старый ярлык автозапуска убираем,
+# а новый создаём заново на текущий exe — см. make_autostart()
+_OLD_LNK = STARTUP_LNK.with_name("PoE2 Ritual Pricer.lnk")
+
+
+def make_autostart(app_dir):
+    """Ярлык автозапуска на текущую программу (--tray)."""
+    from paths import FROZEN
+    q = lambda path: "'" + str(path).replace("'", "''") + "'"  # кавычки в пути не ломают команду
+    if FROZEN:
+        exe = Path(sys.executable)
+        target, args, wd, icon = exe, "--tray", exe.parent, exe
+    else:
+        d = Path(app_dir)
+        target, args, wd, icon = d / ".venv/Scripts/pythonw.exe", "main.py --tray", d, d / "icon.ico"
+    ps = (f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut({q(STARTUP_LNK)});"
+          f"$s.TargetPath={q(target)};$s.Arguments='{args}';"
+          f"$s.WorkingDirectory={q(wd)};$s.IconLocation={q(icon)};$s.Save()")
+    subprocess.run(["powershell", "-NoProfile", "-Command", ps], creationflags=0x08000000)
+
+
+def migrate_autostart(app_dir):
+    """Был автозапуск под старым именем → ставим его заново под новым (на новый exe)."""
+    try:
+        if _OLD_LNK.exists():
+            _OLD_LNK.unlink()
+            if not STARTUP_LNK.exists():
+                make_autostart(app_dir)
+    except Exception:
+        pass
 
 
 def combo_label(b: dict | None) -> str:
@@ -79,18 +109,26 @@ def combo_label(b: dict | None) -> str:
 
 
 NAV = [
-    ("home",    tr("Главная"),  tr("Состояние программы и быстрые действия")),
-    ("prices",  tr("Цены"),     tr("Все цены с poe.ninja: поиск и сортировка")),
-    ("keys",    tr("Клавиши"),  tr("Горячие клавиши и проверка, не заняты ли они игрой")),
-    ("look",    tr("Вид"),      tr("Тема программы, валюта цен, палитры и цвета рамок")),
-    ("scan",    tr("Скан"),     tr("Автоскан, точность и поиск окна ритуала")),
-    ("overlay", tr("Оверлей"),  tr("Размер, ценники и эффекты")),
-    ("sound",   tr("Звук"),     tr("Звук джекпота")),
-    ("league",  tr("Лига"),     tr("Лига, автообновление цен и категории предметов")),
-    ("service", tr("Сервис"),   tr("Язык, обновления, отчёт об ошибке и файлы")),
+    ("home",       tr("Главная"),    tr("Режимы программы, состояние и быстрые действия")),
+    ("ritual",     tr("Ритуал"),     tr("Цены на награды ритуала — прямо на предметах")),
+    ("tablets",    tr("Таблички"),   tr("Оценка табличек при наведении и отбор Irradiated для фарма")),
+    ("expedition", tr("Экспедиция"), tr("Цены рецептов Runeshape и оценка слухов острова")),
+    ("waystones",  tr("Карты"),      tr("Цена вейстоуна при наведении и оценка «для экспедиции»")),
+    ("prices",     tr("Цены"),       tr("Все цены с poe.ninja: поиск и сортировка")),
+    ("keys",       tr("Клавиши"),    tr("Горячие клавиши и проверка, не заняты ли они игрой")),
+    ("look",       tr("Вид"),        tr("Тема программы, валюта цен, палитры и цвета рамок")),
+    ("overlay",    tr("Оверлей"),    tr("Размер, ценники, эффекты и запись экрана")),
+    ("sound",      tr("Звук"),       tr("Звук джекпота")),
+    ("league",     tr("Лига"),       tr("Лига, автообновление цен и категории предметов")),
+    ("service",    tr("Сервис"),     tr("Язык, обновления, отчёт об ошибке и файлы")),
 ]
-# Основное меню — то, что нужно почти всем. Остальное спрятано в раскрывающийся раздел «Дополнительно».
-MAIN_NAV = ("home", "prices", "keys", "look")
+# Меню по группам: режимы (что программа умеет) → общее → редкие настройки в раскрывающемся «Дополнительно».
+NAV_GROUPS = [(None, ("home",)), (tr("Режимы"), ("ritual", "tablets", "expedition", "waystones")),
+              (tr("Общее"), ("prices", "keys", "look"))]
+MAIN_NAV = tuple(k for _, keys in NAV_GROUPS for k in keys)
+# режим → ключ настройки, который его включает
+MODES = {"ritual": "ritual", "tablets": "tablets", "expedition": "expedition", "waystones": "waystones"}
+OLD_TABS = {"scan": "ritual"}            # вкладки до разделения на режимы
 
 
 def level_color(level):
@@ -98,7 +136,7 @@ def level_color(level):
 
 
 class Dashboard:
-    TABS = [k for k, _, _ in NAV]
+    TABS = [k for k, _, _ in NAV] + list(OLD_TABS)
 
     def __init__(self, app):
         self.app = app
@@ -114,7 +152,7 @@ class Dashboard:
     # ================= каркас: меню слева + страница справа =================
     def _build(self, rebuild=False):
         r = self.root
-        r.title("PoE 2 Ritual Pricer")
+        r.title("Exile Appraiser")
         r.configure(bg=T.BG)
         r.minsize(900, 660)
         if not rebuild:
@@ -130,7 +168,7 @@ class Dashboard:
             self._icon_big = None
 
         # ---------- левое меню ----------
-        side = tk.Frame(r, bg=T.SIDEBAR, width=212)
+        side = tk.Frame(r, bg=T.SIDEBAR, width=226)
         side.pack(side="left", fill="y")
         self._side = side
         side.pack_propagate(False)
@@ -140,14 +178,24 @@ class Dashboard:
             tk.Label(brand, image=self._icon_big, bg=T.SIDEBAR).pack(side="left", padx=(0, 10))
         box = tk.Frame(brand, bg=T.SIDEBAR)
         box.pack(side="left")
-        tk.Label(box, text="Ritual Pricer", bg=T.SIDEBAR, fg=T.TEXT, font=("Segoe UI Semibold", 13)).pack(anchor="w")
+        tk.Label(box, text="Exile Appraiser", bg=T.SIDEBAR, fg=T.TEXT, font=("Segoe UI Semibold", 12)).pack(anchor="w")
         tk.Label(box, text=f"PoE 2  •  v{self.app.version}", bg=T.SIDEBAR, fg=T.MUTED,
                  font=T.FONT_SMALL).pack(anchor="w")
 
         import icons
         self.nav = {}
+        self.nav_dots = {}
         main_box = tk.Frame(side, bg=T.SIDEBAR)
         main_box.pack(fill="x")
+        group_of = {}
+        for title, keys in NAV_GROUPS:
+            box = tk.Frame(main_box, bg=T.SIDEBAR)
+            box.pack(fill="x")
+            if title:
+                tk.Label(box, text=title.upper(), bg=T.SIDEBAR, fg=T.MUTED, font=("Segoe UI", 8, "bold")
+                         ).pack(anchor="w", padx=(25, 0), pady=(12, 3))
+            for k in keys:
+                group_of[k] = box
         more = tk.Frame(side, bg=T.SIDEBAR, cursor="hand2")
         more.pack(fill="x", padx=10, pady=(10, 1))
         self._more_lbl = tk.Label(more, text="", bg=T.SIDEBAR, fg=T.MUTED, font=T.FONT_SMALL, cursor="hand2")
@@ -156,7 +204,7 @@ class Dashboard:
             w.bind("<Button-1>", lambda e: self._toggle_more())
         self._more_box = tk.Frame(side, bg=T.SIDEBAR)
         for key, title, _ in NAV:
-            row = tk.Frame(main_box if key in MAIN_NAV else self._more_box, bg=T.SIDEBAR, cursor="hand2")
+            row = tk.Frame(group_of.get(key, self._more_box), bg=T.SIDEBAR, cursor="hand2")
             row.pack(fill="x", padx=10, pady=1)
             bar = tk.Frame(row, width=3, bg=T.SIDEBAR)
             bar.pack(side="left", fill="y")
@@ -165,8 +213,14 @@ class Dashboard:
             ic.pack(side="left", padx=(12, 11), pady=9)
             tx = tk.Label(row, text=title, bg=T.SIDEBAR, fg=T.MUTED, font=T.FONT)
             tx.pack(side="left")
+            ws = [row, ic, tx]
+            if key in MODES:                    # точка справа: режим включён / выключен
+                d = tk.Label(row, bg=T.SIDEBAR)
+                d.pack(side="right", padx=(0, 12))
+                self.nav_dots[key] = d
+                ws.append(d)
             self.nav[key] = (row, bar, ic, tx, imgs)
-            for w in (row, ic, tx):
+            for w in ws:
                 w.bind("<Button-1>", lambda e, k=key: self.select(k))
                 w.bind("<Enter>", lambda e, k=key: self._nav_hover(k, True))
                 w.bind("<Leave>", lambda e, k=key: self._nav_hover(k, False))
@@ -179,6 +233,7 @@ class Dashboard:
                               cursor="hand2")
         self.badge.pack(anchor="w")
         self.badge.bind("<Button-1>", lambda e: self.select("home"))
+        self._mode_imgs = {}
         tk.Label(bottom, text=f"by {AUTHOR}", bg=T.SIDEBAR, fg=T.GOLD, font=("Segoe UI", 9, "italic")).pack(
             anchor="w", pady=(2, 0))
 
@@ -207,10 +262,15 @@ class Dashboard:
                 f = T.ScrollFrame(body)
                 page = f.inner
             self.frames[key], self.pages[key] = f, page
+        self.mode_ui = {}
+        self._make_vars()
         self._home(self.pages["home"])
+        self._ritual(self.pages["ritual"])
+        self._tablets(self.pages["tablets"])
+        self._expedition(self.pages["expedition"])
+        self._waystones(self.pages["waystones"])
         self._prices(self.pages["prices"])
         self._keys(self.pages["keys"])
-        self._scan(self.pages["scan"])
         self._look(self.pages["look"])
         self._overlay(self.pages["overlay"])
         self._sound(self.pages["sound"])
@@ -218,6 +278,7 @@ class Dashboard:
         self._service(self.pages["service"])
         self.select("home")
         self.refresh_status()
+        self.refresh_modes()
 
     def _show_more(self, on, save=True):
         self._more_open = on
@@ -271,11 +332,12 @@ class Dashboard:
             return
         row, bar, ic, tx, _ = self.nav[key]
         bg = T.HOVER if on else T.SIDEBAR
-        for w in (row, bar, ic, tx):
+        for w in (row, bar, ic, tx) + ((self.nav_dots[key],) if key in self.nav_dots else ()):
             w.config(bg=bg)
         tx.config(fg=T.TEXT if on else T.MUTED)
 
     def select(self, key):
+        key = OLD_TABS.get(key, key)
         if key not in self.frames:
             return
         if key not in MAIN_NAV and not getattr(self, "_more_open", True):
@@ -288,7 +350,7 @@ class Dashboard:
         for k, (row, bar, ic, tx, imgs) in self.nav.items():
             active = k == key
             bg = T.PANEL if active else T.SIDEBAR
-            for w in (row, ic, tx):
+            for w in (row, ic, tx) + ((self.nav_dots[k],) if k in self.nav_dots else ()):
                 w.config(bg=bg)
             bar.config(bg=T.GOLD if active else bg)
             ic.config(image=imgs[1] if active else imgs[0])
@@ -303,6 +365,8 @@ class Dashboard:
             self._load_leagues()
         elif key == "home":
             self.refresh_indicators()
+        if key in MODES or key == "home":
+            self.refresh_modes()
 
     def show(self, tab=None):
         self.root.deiconify()
@@ -313,6 +377,7 @@ class Dashboard:
         self.root.focus_force()
         if tab in self.TABS:
             self.select(tab)
+        self.refresh_modes()
         if tab == "league" or not getattr(self, "_leagues_loaded", False):
             self._load_leagues()
         self.refresh_status()
@@ -328,15 +393,35 @@ class Dashboard:
 
     # ================= Главная =================
     def _home(self, p):
-        c = T.card(p, tr("Быстрые действия"))
-        row = ttk.Frame(c, style="Card.TFrame")
-        row.pack(fill="x", pady=(6, 0))
-        ttk.Button(row, text=tr("Найти окно ритуала"), style="Accent.TButton",
-                   command=self._find_now).pack(side="left")
-        ttk.Button(row, text=tr("Выбрать область вручную"), command=lambda: self._act("select")).pack(
-            side="left", padx=(8, 0))
-        ttk.Button(row, text=tr("Проверить цены"), command=lambda: self._act("scan")).pack(side="left", padx=8)
-        ttk.Button(row, text=tr("Обновить цены"), command=lambda: self._act("refresh")).pack(side="left")
+        c = T.card(p, tr("Режимы"), tr("Что умеет программа. Нажми на режим — откроются его настройки."))
+        grid = ttk.Frame(c, style="Card.TFrame")
+        grid.pack(fill="x", pady=(4, 0))
+        self.mode_tiles = {}
+        for n, key in enumerate(MODES):
+            title, sub = next((t, s_) for k, t, s_ in NAV if k == key)
+            tile = tk.Frame(grid, bg=T.PANEL_2, padx=11, pady=12, cursor="hand2",
+                            highlightthickness=1, highlightbackground=T.BORDER)
+            tile.grid(row=0, column=n, sticky="nsew", padx=(0 if n == 0 else 8, 0))
+            grid.columnconfigure(n, weight=1, uniform="tiles")
+            top = tk.Frame(tile, bg=T.PANEL_2)
+            top.pack(fill="x")
+            ic = tk.Label(top, image=self._mode_img(key, 24), bg=T.PANEL_2)
+            ic.pack(side="left")
+            name = tk.Label(top, text=title, bg=T.PANEL_2, fg=T.TEXT, font=("Segoe UI Semibold", 11))
+            name.pack(side="left", padx=(8, 0))
+            st = tk.Label(tile, text="", bg=T.PANEL_2, fg=T.MUTED, font=T.FONT_SMALL, compound="left", padx=0)
+            st.pack(anchor="w", pady=(8, 2))
+            info = tk.Label(tile, text="", bg=T.PANEL_2, fg=T.MUTED, font=T.FONT_SMALL, justify="left",
+                            anchor="w", wraplength=200)
+            info.pack(anchor="w", fill="x")
+            ws = (tile, top, ic, name, st, info)
+            self.mode_tiles[key] = (tile, st, info, ws)
+            for w in ws:
+                w.bind("<Button-1>", lambda e, k=key: self.select(k))
+                w.bind("<Enter>", lambda e, k=key: self._tile_hover(k, True))
+                w.bind("<Leave>", lambda e, k=key: self._tile_hover(k, False))
+        grid.bind("<Configure>", lambda e: [t[2].config(wraplength=max(110, e.width // len(MODES) - 36))
+                                            for t in self.mode_tiles.values()])
 
         c = T.card(p, tr("Состояние"))
         grid = ttk.Frame(c, style="Card.TFrame")
@@ -352,7 +437,7 @@ class Dashboard:
             self.indicators[key] = (dot, name, text)
         grid.columnconfigure(2, weight=1)
 
-        c = T.card(p, tr("Последний скан"))
+        c = T.card(p, tr("Последний скан ритуала"))
         row = ttk.Frame(c, style="Card.TFrame")
         row.pack(fill="x", pady=(6, 0))
         self.snap_img = tk.Label(row, bg=T.PANEL_2, width=46, height=12, bd=0)
@@ -361,14 +446,169 @@ class Dashboard:
         self.snap_info.pack(side="left", anchor="n", padx=(16, 0))
         self.update_snapshot()
 
-        c = T.card(p, tr("Как пользоваться"))
-        self.howto = ttk.Label(c, text="", style="Card.TLabel", justify="left")
-        self.howto.pack(anchor="w", pady=(4, 0))
+        c = T.card(p, tr("Быстрые действия"))
         row = ttk.Frame(c, style="Card.TFrame")
-        row.pack(fill="x", pady=(10, 0))
+        row.pack(fill="x", pady=(6, 0))
+        ttk.Button(row, text=tr("Проверить цены"), style="Accent.TButton",
+                   command=lambda: self._act("scan")).pack(side="left")
+        ttk.Button(row, text=tr("Обновить цены"), command=lambda: self._act("refresh")).pack(side="left", padx=8)
         ttk.Button(row, text=tr("Гайд для новичков"), command=self.app.open_guide).pack(side="left")
-        ttk.Label(row, text=tr("Крестик прячет панель в трей — прайс-чекер продолжает работать."),
-                  style="Muted.TLabel").pack(side="left", padx=12)
+        ttk.Label(c, text=tr("Крестик прячет панель в трей — прайс-чекер продолжает работать."),
+                  style="Muted.TLabel").pack(anchor="w", pady=(8, 0))
+
+    def _tile_hover(self, key, on):
+        tile = self.mode_tiles[key][0]
+        tile.config(highlightbackground=T.GOLD_DIM if on else T.BORDER)
+
+    # ================= Режимы: общие детали страниц =================
+    def _mode_img(self, key, size, color=None):
+        k = (key, size, color or T.GOLD)
+        if k not in self._mode_imgs:
+            import icons
+            from PIL import ImageTk
+            self._mode_imgs[k] = ImageTk.PhotoImage(icons.nav_icon(key, color or T.GOLD, size))
+        return self._mode_imgs[k]
+
+    def _make_vars(self):
+        """Переменные настроек, которые встречаются на нескольких страницах (режимы, оверлей)."""
+        g = self.cfg.get
+        self.mode_vars = {k: tk.BooleanVar(value=g(cfg_key, True)) for k, cfg_key in MODES.items()}
+        self.glow = tk.BooleanVar(value=g("overlay_glow", True))
+        self.pulse = tk.BooleanVar(value=g("jackpot_pulse", True))
+        self.scan_status = tk.BooleanVar(value=g("scan_status", True))
+        self.defer_hint = tk.BooleanVar(value=g("defer_hint", True))
+        self.hide_trash = tk.BooleanVar(value=g("hide_trash", False))
+        self.show_trend = tk.BooleanVar(value=g("show_trend", True))
+        self.show_conf = tk.BooleanVar(value=g("show_confidence", True))
+        self.read_stacks = tk.BooleanVar(value=g("read_stacks", True))
+        self.rumours = tk.BooleanVar(value=g("rumours", True))
+        self.hover_price = tk.BooleanVar(value=g("hover_price", True))
+        self.tablet_farm = tk.BooleanVar(value=g("tablet_farm", True))
+        self.tablet_farm_exp = tk.BooleanVar(value=g("tablet_farm_exp", True))
+        self.tablet_hourly = tk.BooleanVar(value=g("tablet_hourly", True))
+        self.waystone_exp = tk.BooleanVar(value=g("waystone_exp", True))
+        self.waystone_danger = tk.BooleanVar(value=g("waystone_danger", True))
+        self.mark_unknown = tk.BooleanVar(value=g("mark_unknown", False))
+        self._dyn_steps = []
+
+    def _mode_hero(self, p, key):
+        """Шапка страницы режима: значок, название, описание и переключатель «включено»."""
+        title, sub = next((t, s_) for k, t, s_ in NAV if k == key)
+        hero = ttk.Frame(p, style="Card.TFrame", padding=(14, 8, 14, 14))
+        hero.pack(fill="x")
+        tk.Label(hero, image=self._mode_img(key, 40), bg=T.PANEL).pack(side="left", padx=(0, 14))
+        T.Toggle(hero, self.mode_vars[key], command=lambda: self._toggle_mode(key)).pack(side="right")
+        mid = ttk.Frame(hero, style="Card.TFrame")
+        mid.pack(side="left", fill="x", expand=True)
+        state = ttk.Label(mid, text="", style="Card.TLabel", font=("Segoe UI Semibold", 13))
+        state.pack(anchor="w")
+        status = ttk.Label(mid, text="", style="Muted.TLabel", wraplength=540, justify="left")
+        status.pack(anchor="w", pady=(2, 0))
+        tk.Frame(p, bg=T.BORDER, height=1).pack(fill="x", padx=14, pady=(0, 12))
+        body = ttk.Frame(p, style="Card.TFrame")
+        body.pack(fill="both", expand=True)
+        self.mode_ui[key] = (status, state, body)
+        return body
+
+    def _steps(self, p, title, steps):
+        """Карточка «как это работает»: пронумерованные шаги. Возвращает (карточку, подписи шагов)."""
+        c = T.card(p, title)
+        labels = []
+        for n, text in enumerate(steps, 1):
+            row = ttk.Frame(c, style="Card.TFrame")
+            row.pack(fill="x", pady=3)
+            cv = tk.Canvas(row, width=24, height=24, bg=T.PANEL, highlightthickness=0, bd=0)
+            cv.create_oval(1, 1, 23, 23, fill=T.PANEL_2, outline=T.GOLD_DIM)
+            cv.create_text(12, 12, text=str(n), fill=T.GOLD, font=("Segoe UI", 9, "bold"))
+            cv.pack(side="left", anchor="n", padx=(0, 10))
+            lbl = ttk.Label(row, text=text, style="Card.TLabel", wraplength=640, justify="left")
+            lbl.pack(side="left", anchor="w", fill="x")
+            labels.append(lbl)
+        return c, labels
+
+    @staticmethod
+    def _checks(c, items, command):
+        for var, text in items:
+            ttk.Checkbutton(c, text=text, variable=var, command=command).pack(anchor="w")
+
+    def _toggle_mode(self, key):
+        self.cfg[MODES[key]] = bool(self.mode_vars[key].get())
+        self.save("modes")
+        self.refresh_modes()
+
+    @staticmethod
+    def _set_enabled(w, on):
+        for ch in w.winfo_children():
+            if isinstance(ch, ttk.Widget) and not isinstance(ch, (ttk.Frame, ttk.Label)):
+                try:
+                    ch.state(["!disabled"] if on else ["disabled"])
+                except tk.TclError:
+                    pass
+            Dashboard._set_enabled(ch, on)
+
+    def _mode_summary(self, key):
+        """(короткий статус для плитки, подробная строка для шапки страницы)."""
+        h = self.cfg["hotkeys"]
+        scan = combo_label(h.get("scan"))
+        if key == "ritual":
+            modes = {v: t for v, t, _ in AUTO_MODES}
+            win = tr("окно найдено") if self.cfg.get("region") else tr("окно найдётся само")
+            auto = modes.get(self.cfg.get("auto_mode", "after_hotkey"), "")
+            return (tr("{k} — цены • {win}").format(k=scan, win=win),
+                    tr("Клавиша цен: {k}  •  автоскан: {a}  •  {win}").format(k=scan, a=auto.lower(), win=win))
+        if key == "tablets":
+            import tablet_market as M
+            from paths import DATA_DIR
+            d = M.market_date(DATA_DIR)
+            src = tr("цены с трейда от {d}").format(d=d) if d else tr("цены по встроенной таблице")
+            farm = tr("пометка фарма включена") if self.cfg.get("tablet_farm", True) else tr("пометка фарма выключена")
+            return (tr("наведи на табличку • {src}").format(src=src),
+                    tr("Оценка при наведении курсора  •  {src}  •  {farm}").format(src=src, farm=farm))
+        if key == "waystones":
+            import tablet_market as M
+            from paths import DATA_DIR
+            d = M.load(DATA_DIR)
+            src = tr("цены с трейда от {d}").format(d=M.market_date(DATA_DIR)) if d and d.get("waystones") \
+                else tr("цен карт пока нет — обнови")
+            return (tr("наведи на карту • {src}").format(src=src),
+                    tr("Оценка при наведении курсора  •  {src}").format(src=src))
+        rum = tr("слухи острова: да") if self.cfg.get("rumours", True) else tr("слухи острова: нет")
+        return (tr("{k} — в окне рецептов • {rum}").format(k=scan, rum=rum),
+                tr("Клавиша цен: {k} в окне Runeshape Combinations  •  {rum}").format(k=scan, rum=rum))
+
+    def refresh_modes(self):
+        import icons
+        from PIL import ImageTk
+        self._dots = getattr(self, "_dots", {})
+
+        def dot(col):
+            if col not in self._dots:
+                self._dots[col] = ImageTk.PhotoImage(icons.dot(col, 10))
+            return self._dots[col]
+        for key, cfg_key in MODES.items():
+            on = bool(self.cfg.get(cfg_key, True))
+            if self.mode_vars[key].get() != on:
+                self.mode_vars[key].set(on)
+            try:
+                short, long_ = self._mode_summary(key)
+            except Exception:
+                short = long_ = ""
+            col = T.GREEN if on else T.OFF
+            if key in self.nav_dots:
+                self.nav_dots[key].config(image=dot(col))
+            if key in getattr(self, "mode_tiles", {}):
+                _, st, info, _ = self.mode_tiles[key]
+                st.config(image=dot(col), compound="left",
+                          text="  " + (tr("Включён") if on else tr("Выключен")),
+                          fg=T.GREEN if on else T.MUTED)
+                info.config(text=short if on else tr("не работает — включи на странице режима"))
+            if key in self.mode_ui:
+                status, state, body = self.mode_ui[key]
+                status.config(text=long_ if on else tr("Программа не показывает этот режим и не тратит на него "
+                                                        "время. Включи переключателем справа."))
+                state.config(text=tr("Режим включён") if on else tr("Режим выключен"),
+                             foreground=T.GREEN if on else T.MUTED)
+                self._set_enabled(body, on)
 
     def refresh_indicators(self):
         import icons
@@ -454,16 +694,18 @@ class Dashboard:
                 league=db.league, c=f"{db.chaos_per_div:.0f}", ex=ex, t=upd))
         else:
             self.status.config(text=tr("Загружаю цены…"))
-        h = self.cfg["hotkeys"]
-        self.howto.config(text=tr(
-            "1.  Открой награду ритуала. Окно найдётся само (или нажми «Найти окно ритуала»).\n"
-            "2.  {scan} — показать цены, ещё раз — спрятать.\n"
-            "3.  После реролла цены обновятся сами (режим автоскана — во вкладке «Скан»).").format(
-            scan=combo_label(h["scan"])))
+        self._refresh_steps()
         self._table_dirty = True
         if self.current == "prices":
             self.refresh_table()
         self.refresh_indicators()
+        self.refresh_modes()
+
+    def _refresh_steps(self):
+        """Шаги на страницах режимов называют текущие клавиши — обновляем после их смены."""
+        scan = combo_label(self.cfg["hotkeys"].get("scan"))
+        for lbl, text in getattr(self, "_dyn_steps", []):
+            lbl.config(text=text.format(scan=scan))
 
     # ================= Цены =================
     def _prices(self, p):
@@ -840,8 +1082,23 @@ class Dashboard:
         self.key_status.config(text=tr("Клавиши сброшены по умолчанию"), foreground=T.GREEN)
 
     # ================= Скан =================
-    def _scan(self, p):
-        c = T.card(p, tr("Автоскан"), tr("Что делать, когда награда в окне ритуала меняется (реролл, покупка)."))
+    # ================= Ритуал =================
+    def _ritual(self, p):
+        body = self._mode_hero(p, "ritual")
+        c, steps = self._steps(body, tr("Как это работает"), [
+            tr("Заверши ритуал и открой награду (Favours). Окно программа найдёт сама — на любом языке игры."),
+            tr("Нажми {scan} — на каждом предмете появится рамка и цена. Ещё раз — спрятать."),
+            tr("Предмет остался без цены или с «?» — наведи на него курсор: цена найдётся по названию из "
+               "подсказки игры."),
+        ])
+        self._dyn_steps = getattr(self, "_dyn_steps", []) + [(steps[1], steps[1].cget("text"))]
+        row = ttk.Frame(c, style="Card.TFrame")
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Button(row, text=tr("Проверить цены"), style="Accent.TButton",
+                   command=lambda: self._act("scan")).pack(side="left")
+        ttk.Button(row, text=tr("Найти окно ритуала"), command=self._find_now).pack(side="left", padx=8)
+
+        c = T.card(body, tr("Автоскан"), tr("Что делать, когда награда в окне ритуала меняется (реролл, покупка)."))
         self.auto = tk.StringVar(value=self.cfg.get("auto_mode", "after_hotkey"))
         for value, title, hint in AUTO_MODES:
             row = ttk.Frame(c, style="Card.TFrame")
@@ -850,35 +1107,171 @@ class Dashboard:
                             command=self._save_scan).pack(side="left")
             ttk.Label(row, text=f"— {hint}", style="Muted.TLabel").pack(side="left", padx=6)
 
-        c = T.card(p, tr("Точность распознавания"),
-                   tr("Выше — меньше ложных рамок, но предметы под курсором могут не находиться. "
-                   "По умолчанию 0.80."))
-        row = ttk.Frame(c, style="Card.TFrame")
-        row.pack(fill="x")
-        self.thr = tk.DoubleVar(value=self.cfg.get("match_threshold", 0.8))
-        self.thr_lbl = ttk.Label(row, text="", style="Card.TLabel", width=5)
-        ttk.Scale(row, from_=0.70, to=0.92, variable=self.thr, command=lambda _: self._save_scan()
-                  ).pack(side="left", fill="x", expand=True)
-        self.thr_lbl.pack(side="left", padx=(10, 0))
+        c = T.card(body, tr("Что показывать на предметах"))
+        self._checks(c, (
+            (self.read_stacks, tr("Учитывать количество в стопке: «×5 1.2 div» — цена всей стопки")),
+            (self.hover_price, tr("Цена по наведению — для предмета без цены или с «?» (по подсказке игры)")),
+            (self.defer_hint, tr("⏳ и плашка «Отложи…» — дорогая вещь на красном фоне (не хватает трибьюта)")),
+            (self.show_trend, tr("▲▼ — цена за неделю выросла или упала больше чем на 15%")),
+            (self.show_conf, tr("? — мало лотов на рынке, цена может быть неточной")),
+            (self.mark_unknown, tr("Серая рамка «наведи ?» на неузнанных вещах (обычные базы без цены тоже её получат)")),
+            (self.hide_trash, tr("Не рисовать рамки у дешёвых предметов")),
+        ), self._save_overlay)
 
-        c = T.card(p, tr("Время показа"), tr("Сколько секунд держать цены, если автоскан выключен."))
-        self.secs = tk.IntVar(value=self.cfg.get("overlay_seconds", 20))
-        ttk.Spinbox(c, from_=3, to=120, textvariable=self.secs, width=6,
-                    command=self._save_scan).pack(anchor="w")
-
-        c = T.card(p, tr("Область"))
+        c = T.card(body, tr("Окно ритуала"))
         self.auto_find = tk.BooleanVar(value=self.cfg.get("auto_find_window", True))
         ttk.Checkbutton(c, text=tr("Искать окно ритуала на экране автоматически (на любом языке игры)"),
                         variable=self.auto_find, command=self._save_scan).pack(anchor="w", pady=(4, 0))
         row = ttk.Frame(c, style="Card.TFrame")
         row.pack(fill="x", pady=(4, 0))
-        ttk.Button(row, text=tr("Найти сейчас"), command=self._find_now).pack(side="left", padx=(0, 8))
         ttk.Button(row, text=tr("Выбрать область заново"), command=lambda: self._act("select")).pack(side="left")
         ttk.Button(row, text=tr("Сбросить определение окна"), command=self._reset_window).pack(side="left", padx=8)
         ttk.Label(c, text=tr("Если цены встают криво, долго ищутся или окно находится не там — сбрось: программа "
                              "забудет сохранённую область и размер клеток и найдёт окно ритуала заново."),
                   style="Muted.TLabel", wraplength=640, justify="left").pack(anchor="w", pady=(6, 0))
+
+        c = T.card(body, tr("Тонкая настройка"))
+        ttk.Label(c, text=tr("Точность распознавания"), style="Card.TLabel", font=T.FONT_B).pack(anchor="w")
+        ttk.Label(c, text=tr("Выше — меньше ложных рамок, но предметы под курсором могут не находиться. "
+                             "По умолчанию 0.80."), style="Muted.TLabel", wraplength=640,
+                  justify="left").pack(anchor="w")
+        row = ttk.Frame(c, style="Card.TFrame")
+        row.pack(fill="x", pady=(2, 8))
+        self.thr = tk.DoubleVar(value=self.cfg.get("match_threshold", 0.8))
+        self.thr_lbl = ttk.Label(row, text="", style="Card.TLabel", width=5)
+        ttk.Scale(row, from_=0.70, to=0.92, variable=self.thr, command=lambda _: self._save_scan()
+                  ).pack(side="left", fill="x", expand=True)
+        self.thr_lbl.pack(side="left", padx=(10, 0))
+        row = ttk.Frame(c, style="Card.TFrame")
+        row.pack(fill="x")
+        ttk.Label(row, text=tr("Время показа"), style="Card.TLabel", font=T.FONT_B).pack(side="left")
+        self.secs = tk.IntVar(value=self.cfg.get("overlay_seconds", 20))
+        ttk.Spinbox(row, from_=3, to=120, textvariable=self.secs, width=6,
+                    command=self._save_scan).pack(side="left", padx=10)
+        ttk.Label(row, text=tr("Сколько секунд держать цены, если автоскан выключен."),
+                  style="Muted.TLabel").pack(side="left")
         self._save_scan(init=True)
+
+    # ================= Таблички =================
+    def _tablets(self, p):
+        body = self._mode_hero(p, "tablets")
+        self._steps(body, tr("Как это работает"), [
+            tr("Наведи курсор на табличку — в инвентаре, тайнике или у торговца."),
+            tr("Под подсказкой игры появится оценка: джекпот (от 1 div, со звуком), хорошая (от 0.3 div) "
+               "или обычная — и примерная цена."),
+            tr("Цена считается по реальным лотам трейда с такими же модами — и с учётом их силы: "
+               "10% Crystal не сравнивается с 6%."),
+        ])
+
+        c = T.card(body, tr("Цены табличек и карт"),
+                   tr("Без обновления таблички оцениваются по встроенной таблице. Кнопка ниже собирает свежие "
+                      "лоты с трейда по каждому ценному сочетанию модов (и по картам). Программу трейд не пускает, "
+                      "поэтому поиски делает твой браузер: скрипт копируется, ты вставляешь его в консоль "
+                      "(F12 → Console → Ctrl+V → Enter). Скрипт только ищет — ничего не покупает и никому "
+                      "не пишет. В расчёт идут только лоты с мгновенным выкупом не старше двух недель; "
+                      "один подозрительно дешёвый лот (приманка, опечатка) отбрасывается."))
+        row = ttk.Frame(c, style="Card.TFrame")
+        row.pack(fill="x", pady=(4, 0))
+        ttk.Button(row, text=tr("Обновить цены табличек и карт"), style="Accent.TButton",
+                   command=lambda: self.app.tablet_refresh()).pack(side="left")
+        self.tab_info = ttk.Label(row, text="", style="Muted.TLabel")
+        self.tab_info.pack(side="left", padx=10)
+        ttk.Checkbutton(c, text=tr("Обновлять каждый час сам, пока вкладка трейда открыта (её можно свернуть)"),
+                        variable=self.tablet_hourly, command=self._save_overlay).pack(anchor="w", pady=(8, 0))
+        ttk.Label(c, text=tr("У трейда лимит поисков (600 за 6 часов — общий с твоим браузером), поэтому первый "
+                             "сбор берёт всё (~35 минут), а дальше каждый час — следующую часть по кругу: полный "
+                             "круг за ~3–4 часа. Пока идёт первый сбор, сам на трейде лучше не искать."),
+                  style="Muted.TLabel", wraplength=640, justify="left").pack(anchor="w", padx=(24, 0))
+        self.refresh_tablets_info()
+
+        c = T.card(body, tr("Фарм Irradiated"),
+                   tr("Две разные цели — две пометки. Помечаются только подходящие таблички."))
+        ttk.Checkbutton(c, text=tr("Для фарма табличек (Maxroll): Waystones 25%+ и Effectiveness 5%+"),
+                        variable=self.tablet_farm, command=self._save_overlay).pack(anchor="w")
+        ttk.Checkbutton(c, text=tr("Для Экспедиции (Fubgun): +мод карты и эффект / редкость монстров / рарки"),
+                        variable=self.tablet_farm_exp, command=self._save_overlay).pack(anchor="w")
+        ttk.Label(c, text=tr("Дешёвый вариант для Экспедиции — 2 из 3: эффективность монстров, редкость монстров, "
+                             "больше редких монстров."), style="Muted.TLabel", wraplength=640,
+                  justify="left").pack(anchor="w", padx=(24, 0))
+        row2 = ttk.Frame(c, style="Card.TFrame")
+        row2.pack(fill="x", pady=(8, 0))
+        ttk.Button(row2, text=tr("Поиск: фарм табличек"),
+                   command=lambda: self._copy_farm_search("tablets")).pack(side="left")
+        ttk.Button(row2, text=tr("Поиск: Экспедиция"),
+                   command=lambda: self._copy_farm_search("exp")).pack(side="left", padx=8)
+        ttk.Label(c, text=tr("Кнопка копирует строку поиска — вставь её в поиск тайника (Ctrl+F), подсветятся "
+                             "подходящие таблички."), style="Muted.TLabel", wraplength=640,
+                  justify="left").pack(anchor="w", pady=(6, 0))
+
+    # ================= Экспедиция =================
+    def _expedition(self, p):
+        body = self._mode_hero(p, "expedition")
+        c, steps = self._steps(body, tr("Как это работает"), [
+            tr("Открой окно рецептов Runeshape Combinations."),
+            tr("Нажми {scan} — справа от каждого рецепта появится цена награды. При прокрутке списка "
+               "ценники едут вместе со строками. В режиме автоскана «Всегда» цены появятся сами."),
+            tr("Открой логбук Uncharted Waters — программа оценит слухи острова: «Cold as ice…» → "
+               "A+ Old Expedition, с заметками по гайду Fubgun."),
+        ])
+        self._dyn_steps = getattr(self, "_dyn_steps", []) + [(steps[1], steps[1].cget("text"))]
+
+        c = T.card(body, tr("Награды рецептов"))
+        row = ttk.Frame(c, style="Card.TFrame")
+        row.pack(fill="x")
+        ttk.Label(row, text=tr("Награда от"), style="Card.TLabel").pack(side="left")
+        self.exp_keep = tk.DoubleVar(value=float(self.cfg.get("exp_keep_div", 1.0) or 0))
+        ttk.Spinbox(row, from_=0, to=50, increment=0.5, textvariable=self.exp_keep, width=6,
+                    command=self._save_exp_keep).pack(side="left", padx=8)
+        ttk.Label(row, text=tr("div — джекпот со звуком (по Fubgun такие карты стоит оставлять; 0 — выключить)"),
+                  style="Muted.TLabel").pack(side="left")
+        self.exp_keep.trace_add("write", lambda *_: self._save_exp_keep())
+
+        c = T.card(body, tr("Слухи острова"))
+        ttk.Checkbutton(c, text=tr("Оценивать слухи в логбуке Uncharted Waters"),
+                        variable=self.rumours, command=self._save_overlay).pack(anchor="w")
+        ttk.Label(c, text=tr("Рядом с оценкой — короткие заметки по гайду Fubgun: боссы Stardrinker, Origin of the Fall, "
+                             "The Last to Fall, End of the Circle — «стоит брать»; из уникальных карт хороша только "
+                             "Fallen Skies (гарантирован Perfect Flux), остальные — «не стоит»."), style="Muted.TLabel", wraplength=640,
+                  justify="left").pack(anchor="w", pady=(6, 0))
+
+    def _save_exp_keep(self):
+        try:
+            v = max(0.0, float(self.exp_keep.get()))
+        except (tk.TclError, ValueError):
+            return
+        if v != self.cfg.get("exp_keep_div"):
+            self.cfg["exp_keep_div"] = v
+            self.save("look")
+
+    # ================= Карты =================
+    def _waystones(self, p):
+        body = self._mode_hero(p, "waystones")
+        self._steps(body, tr("Как это работает"), [
+            tr("Наведи курсор на карту (вейстоун) — в инвентаре, тайнике или у торговца."),
+            tr("Под подсказкой игры появится цена: по лотам трейда того же тира, у которых эффективность "
+               "и редкость монстров, редкость предметов и размер групп не слабее твоих."),
+            tr("Второй строкой — годится ли карта для Экспедиции (гайд Fubgun): лучше всего 8 модов и "
+               "эффективность монстров, потом редкость монстров."),
+        ])
+        c = T.card(body, tr("Цены карт"),
+                   tr("Собираются тем же скриптом, что и цены табличек (страница «Таблички» → «Обновить цены "
+                      "табличек и карт»). Карты T14–T16."))
+        ttk.Button(c, text=tr("Обновить цены табличек и карт"), style="Accent.TButton",
+                   command=lambda: self.app.tablet_refresh()).pack(anchor="w", pady=(4, 0))
+        c = T.card(body, tr("Экспедиция"))
+        ttk.Checkbutton(c, text=tr("Помечать карты «для экспедиции»"),
+                        variable=self.waystone_exp, command=self._save_overlay).pack(anchor="w")
+        ttk.Label(c, text=tr("✓ — 8 модов, или эффективность монстров 15%+, или редкость монстров 20%+. "
+                             "★ — 8 модов и эффективность 15%+."), style="Muted.TLabel", wraplength=640,
+                  justify="left").pack(anchor="w", padx=(24, 0))
+        c = T.card(body, tr("Опасные карты"))
+        ttk.Checkbutton(c, text=tr("Помечать опасные карты «⚠ ОПАСНО» (красная строка под ценой)"),
+                        variable=self.waystone_danger, command=self._save_overlay).pack(anchor="w")
+        ttk.Label(c, text=tr("Опасные моды: доп. урон монстров огнём / холодом / молнией / хаосом, пробитие "
+                             "сопротивлений, крит монстров, минус к максимальным сопротивлениям, меньше "
+                             "восстановления жизни и ES, проклятия (Elemental Weakness, Enfeeble, Temporal Chains), "
+                             "доп. снаряды, скорость монстров, урон монстров."),
+                  style="Muted.TLabel", wraplength=640, justify="left").pack(anchor="w", padx=(24, 0))
 
     def _save_scan(self, init=False):
         self.thr_lbl.config(text=f"{self.thr.get():.2f}")
@@ -1274,60 +1667,14 @@ class Dashboard:
                   command=lambda _: self._save_overlay()).pack(side="left", fill="x", expand=True, padx=8)
 
         c = T.card(p, tr("Эффекты"))
-        self.glow = tk.BooleanVar(value=self.cfg.get("overlay_glow", True))
-        self.pulse = tk.BooleanVar(value=self.cfg.get("jackpot_pulse", True))
-        self.scan_status = tk.BooleanVar(value=self.cfg.get("scan_status", True))
-        self.defer_hint = tk.BooleanVar(value=self.cfg.get("defer_hint", True))
-        self.hide_trash = tk.BooleanVar(value=self.cfg.get("hide_trash", False))
-        self.show_trend = tk.BooleanVar(value=self.cfg.get("show_trend", True))
-        self.show_conf = tk.BooleanVar(value=self.cfg.get("show_confidence", True))
-        self.read_stacks = tk.BooleanVar(value=self.cfg.get("read_stacks", True))
-        self.expedition = tk.BooleanVar(value=self.cfg.get("expedition", True))
-        self.rumours = tk.BooleanVar(value=self.cfg.get("rumours", True))
-        self.tablets = tk.BooleanVar(value=self.cfg.get("tablets", True))
-        self.hover_price = tk.BooleanVar(value=self.cfg.get("hover_price", True))
-        self.tablet_farm = tk.BooleanVar(value=self.cfg.get("tablet_farm", True))
-        for var, text in ((self.read_stacks, tr("Учитывать количество в стопке: «×5 1.2 div» — цена всей стопки")),
-                          (self.expedition, tr("Экспедиция: цены справа от рецептов в окне Runeshape Combinations "
-                                               "(в режиме «Всегда» — сами, иначе по клавише цен)")),
-                          (self.rumours, tr("Экспедиция: оценка слухов острова в окне логбука Uncharted Waters "
-                                            "(Cold as ice… → A+ Old Expedition)")),
-                          (self.tablets, tr("Таблички: оценка при наведении — под тултипом «джекпот / хорошая / "
-                                            "обычная» и примерная цена")),
-                          (self.hover_price, tr("Ритуал: навёл курсор на предмет без цены (или с «?») — цена по "
-                                                "названию из подсказки игры")),
-                          (self.tablet_farm, tr("Irradiated-таблички: пометка «для фарма» (Waystones 25%+ и "
-                                                 "Effectiveness 5%+)")),
-                          (self.glow, tr("Мягкое свечение рамок")),
-                          (self.pulse, tr("Пульсация золотой рамки у джекпота")),
-                          (self.scan_status, tr("Плашка «Считаю цены…» под окном, пока ищутся цены — видно, что программа работает")),
-                          (self.defer_hint, tr("⏳ и плашка «Отложи…» — дорогая вещь на красном фоне (не хватает трибьюта)")),
-                          (self.hide_trash, tr("Не рисовать рамки у дешёвых предметов")),
-                          (self.show_trend, tr("▲▼ — цена за неделю выросла или упала больше чем на 15%")),
-                          (self.show_conf, tr("? — мало лотов на рынке, цена может быть неточной"))):
-            ttk.Checkbutton(c, text=text, variable=var, command=self._save_overlay).pack(anchor="w")
-
-        c = T.card(p, tr("Цены табличек"),
-                   tr("Без обновления таблички оцениваются по встроенной таблице. Кнопка ниже собирает свежие "
-                      "лоты с трейда по каждому ценному сочетанию модов (по 20 самых дешёвых с мгновенным "
-                      "выкупом) — и оценка учитывает силу мода: 10% Crystal не сравнивается с 6%. "
-                      "Программу трейд не пускает, поэтому поиски делает твой браузер: скрипт копируется, "
-                      "ты вставляешь его в консоль (F12 → Console → Ctrl+V → Enter). Скрипт только ищет — "
-                      "ничего не покупает и никому не пишет. Обновлять — раз в пару дней."))
-        row = ttk.Frame(c, style="Card.TFrame")
-        row.pack(fill="x", pady=(4, 0))
-        ttk.Button(row, text=tr("Обновить цены табличек"), style="Accent.TButton",
-                   command=lambda: self.app.tablet_refresh()).pack(side="left")
-        self.tab_info = ttk.Label(row, text="", style="Muted.TLabel")
-        self.tab_info.pack(side="left", padx=10)
-        self.refresh_tablets_info()
-        row2 = ttk.Frame(c, style="Card.TFrame")
-        row2.pack(fill="x", pady=(6, 0))
-        ttk.Button(row2, text=tr("Скопировать поиск: Irradiated для фарма"),
-                   command=self._copy_farm_search).pack(side="left")
-        ttk.Label(row2, text=tr("вставь в поиск тайника (Ctrl+F) — подсветятся таблички с Waystones 25%+ и "
-                                "Effectiveness 5%+"), style="Muted.TLabel", wraplength=520,
-                  justify="left").pack(side="left", padx=10)
+        self._checks(c, (
+            (self.glow, tr("Мягкое свечение рамок")),
+            (self.pulse, tr("Пульсация золотой рамки у джекпота")),
+            (self.scan_status, tr("Плашка «Считаю цены…» под окном, пока ищутся цены — видно, что программа работает")),
+        ), self._save_overlay)
+        ttk.Label(c, text=tr("Что показывать на предметах и в каких окнах — на страницах режимов: "
+                             "«Ритуал», «Таблички», «Экспедиция»."), style="Muted.TLabel",
+                  wraplength=640, justify="left").pack(anchor="w", pady=(6, 0))
 
         c = T.card(p, tr("Запись и стрим"),
                    tr("По умолчанию оверлей скрыт от записи экрана — его не видно в OBS и на скриншотах. "
@@ -1338,10 +1685,10 @@ class Dashboard:
                         command=self._save_capture).pack(anchor="w")
         self.font_size.trace_add("write", lambda *_: self._save_overlay())
 
-    def _copy_farm_search(self):
+    def _copy_farm_search(self, kind="tablets"):
         import tablets as TB
         self.root.clipboard_clear()
-        self.root.clipboard_append(TB.FARM_SEARCH)
+        self.root.clipboard_append(TB.EXP_SEARCH if kind == "exp" else TB.FARM_SEARCH)
         try:
             self.tab_info.config(text=tr("поиск скопирован"))
             self.root.after(4000, self.refresh_tablets_info)
@@ -1375,11 +1722,14 @@ class Dashboard:
         self.cfg["label_alpha"] = round(float(self.label_alpha.get()), 2)
         self.cfg["overlay_glow"] = bool(self.glow.get())
         self.cfg["read_stacks"] = bool(self.read_stacks.get())
-        self.cfg["expedition"] = bool(self.expedition.get())
         self.cfg["rumours"] = bool(self.rumours.get())
-        self.cfg["tablets"] = bool(self.tablets.get())
         self.cfg["hover_price"] = bool(self.hover_price.get())
         self.cfg["tablet_farm"] = bool(self.tablet_farm.get())
+        self.cfg["tablet_farm_exp"] = bool(self.tablet_farm_exp.get())
+        self.cfg["tablet_hourly"] = bool(self.tablet_hourly.get())
+        self.cfg["waystone_exp"] = bool(self.waystone_exp.get())
+        self.cfg["waystone_danger"] = bool(self.waystone_danger.get())
+        self.cfg["mark_unknown"] = bool(self.mark_unknown.get())
         self.cfg["jackpot_pulse"] = bool(self.pulse.get())
         self.cfg["scan_status"] = bool(self.scan_status.get())
         self.cfg["defer_hint"] = bool(self.defer_hint.get())
@@ -1389,6 +1739,7 @@ class Dashboard:
         self.cfg["compact_mode"] = bool(self.compact.get())
         self.save("look")
         self._draw_preview(static=True)
+        self.refresh_modes()
 
     def _save_capture(self):
         self.cfg["show_on_capture"] = bool(self.on_capture.get())
@@ -1540,7 +1891,7 @@ class Dashboard:
     def _open_issue(self):
         import webbrowser
         import bugreport
-        repo = (self.cfg.get("update_repo") or "Fu11Eg0/poe2-ritual-pricer").strip()
+        repo = (self.cfg.get("update_repo") or "Fu11Eg0/Exile-Appraiser").strip()
         webbrowser.open(bugreport.issue_url(repo, self.app.version))
 
     def _service(self, p):
@@ -1604,7 +1955,7 @@ class Dashboard:
             side="left", padx=8)
 
         c = T.card(p, tr("О программе"))
-        ttk.Label(c, text=tr("PoE 2 Ritual Pricer v{v}  •  автор: {a}\n"
+        ttk.Label(c, text=tr("Exile Appraiser v{v}  •  автор: {a}\n"
                              "Цены: poe.ninja. Программа только смотрит на экран — в игру и её память не вмешивается."
                              ).format(v=self.app.version, a=AUTHOR),
                   style="Card.TLabel", justify="left").pack(anchor="w", pady=(4, 0))
@@ -1674,19 +2025,8 @@ class Dashboard:
             subprocess.Popen([sys.executable, str(self.app.app_dir / "selftest.py")], cwd=self.app.app_dir)
 
     def _toggle_autostart(self):
-        from paths import FROZEN
-        d = self.app.app_dir
         if self.autostart.get():
-            q = lambda path: "'" + str(path).replace("'", "''") + "'"  # кавычки в пути не ломают команду
-            if FROZEN:
-                exe = Path(sys.executable)
-                target, args, wd, icon = exe, "--tray", exe.parent, exe
-            else:
-                target, args, wd, icon = d / ".venv/Scripts/pythonw.exe", "main.py --tray", d, d / "icon.ico"
-            ps = (f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut({q(STARTUP_LNK)});"
-                  f"$s.TargetPath={q(target)};$s.Arguments='{args}';"
-                  f"$s.WorkingDirectory={q(wd)};$s.IconLocation={q(icon)};$s.Save()")
-            subprocess.run(["powershell", "-NoProfile", "-Command", ps], creationflags=0x08000000)
+            make_autostart(self.app.app_dir)
         else:
             try:
                 STARTUP_LNK.unlink()

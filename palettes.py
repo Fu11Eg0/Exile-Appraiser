@@ -9,7 +9,8 @@ from pathlib import Path
 
 TIERS = ("jackpot", "good", "mid", "trash")
 PREFIX = "RITUAL-PALETTE"
-FORMAT = "poe2-ritual-pricer-palette"
+FORMAT = "exile-appraiser-palette"
+OLD_FORMATS = {"poe2-ritual-pricer-palette"}      # палитры, сохранённые до переименования
 _HEX = re.compile(r"^#?([0-9a-fA-F]{6})$")
 
 
@@ -58,7 +59,7 @@ def load_file(path):
         data = json.loads(p.read_text("utf-8"))
     except (OSError, ValueError, UnicodeDecodeError):
         return None
-    if not isinstance(data, dict) or data.get("format") != FORMAT:
+    if not isinstance(data, dict) or data.get("format") not in {FORMAT} | OLD_FORMATS:
         return None
     colors = _colors(data.get("colors"))
     if not colors:

@@ -412,6 +412,186 @@ class Matcher:
         b, g, r = (float(v) for v in np.median(bgpx.reshape(-1, 3), 0))
         return r >= 18 and r > 2.0 * max(b, 3) and r > 2.0 * max(g, 3)
 
+    # ---------- «добор»: занятые клетки, которые обычный поиск не узнал ----------
+    # Красный фон (не хватает трибьюта): картинка сильно притемнена, совпадение бывает ~0.65.
+    RED_MIN, RED_MARGIN = 0.62, 0.25
+    # Обычный / серый фон: картинка бывает блёклой (Ungil's Harmony 21.12.2026: в цвете 0.73,
+    # в оттенках серого 0.84) — сравниваем и в цвете, и в сером, берём лучшее.
+    LEFT_MIN, LEFT_MARGIN = 0.72, 0.18
+    # 1 клетка: похожих маленьких картинок много (кольца, валюта) — строже
+    SMALL_MIN, SMALL_MARGIN = 0.76, 0.2
+
+    def _leftover_templates(self, c, bg):
+        """Иконки для добора: (цвет, серая, маска, серая в половину размера, её маска). Считаются один раз
+        для размера клетки и цвета фона — следующие сканы берут готовые."""
+        key = (round(c, 1), bg)
+        if getattr(self, "_left_key", None) != key:
+            masks = self._masks(c)
+            out = []
+            for k, t in enumerate(self.templates):
+                tpl = composite(t.rgba, (t.cw * c, t.ch * c), bg)
+                g = cv2.cvtColor(tpl, cv2.COLOR_BGR2GRAY)
+                sg = cv2.resize(g, (max(4, g.shape[1] // 2), max(4, g.shape[0] // 2)), interpolation=cv2.INTER_AREA)
+                sm = cv2.resize(masks[k], (sg.shape[1], sg.shape[0]), interpolation=cv2.INTER_NEAREST)
+                out.append((tpl, g, masks[k], sg, sm))
+            self._left_key, self._left_prep = key, out
+        return self._left_prep
+
+    def find_red(self, screen, grid, hits):
+        """Совместимость: добор теперь ищет и на красном, и на обычном фоне."""
+        return self.find_leftovers(screen, grid, hits)
+
+    def find_leftovers(self, screen, grid, hits):
+        """Клетки с предметом (не пустые), на которых нет ни одной подписи. Для каждой такой группы клеток
+        сравниваем картинку со ВСЕМИ иконками подходящего размера — в цвете и в оттенках серого — и берём
+        лучшую, только если она заметно лучше второй (другая картинка). Незнакомая вещь (обычная база,
+        рарка) ни с чем уверенно не совпадёт — и останется без подписи, а не получит чужую цену."""
+        c, ox, oy = grid["cell"], grid["ox"], grid["oy"]
+        H, W = screen.shape[:2]
+        cols, rows = int((W - ox) // c), int((H - oy) // c)
+        if cols < 1 or rows < 1:
+            return []
+
+        def covered(i, j):
+            cx, cy = ox + (i + 0.5) * c, oy + (j + 0.5) * c
+            return any(h["x"] <= cx <= h["x"] + h["w"] and h["y"] <= cy <= h["y"] + h["h"] for h in hits)
+
+        kind = {}                       # (i, j) -> "red" / "item"
+        for j in range(rows):
+            for i in range(cols):
+                x, y = int(round(ox + i * c)), int(round(oy + j * c))
+                cell = screen[y + 2:y + int(c) - 2, x + 2:x + int(c) - 2]
+                if cell.size == 0 or covered(i, j):
+                    continue
+                b, g, r = (cell[:, :, k].astype(np.int16) for k in range(3))
+                redpx = (r >= 18) & (r > 2 * np.maximum(b, 3)) & (r > 2 * np.maximum(g, 3)) & (r < 140)
+                # фон клетки — её края (картинка обычно до краёв не доходит)
+                edge = np.ones(cell.shape[:2], bool)
+                edge[4:-4, 4:-4] = False
+                eb, eg, er = (float(v) for v in np.median(cell[edge].reshape(-1, 3), 0))
+                if redpx.mean() >= 0.3 or (er >= 18 and er > 2 * max(eb, 3) and er > 2 * max(eg, 3)):
+                    kind[(i, j)] = "red"     # не хватает трибьюта: красная заливка (даже если картинка на всю клетку)
+                    continue
+                inner = screen[y + 5:y + int(c) - 5, x + 5:x + int(c) - 5]
+                # пустая клетка окна почти чёрная; у предмета — тёмно-синий фон по краям клетки и картинка.
+                # Синий край отсекает подсказку игры и прочее, что могло лечь поверх сетки.
+                if (inner.size and float(inner.reshape(-1, 3).mean(0).max()) >= 14
+                        and eb >= 14 and eb >= er + 6 and eb >= eg + 6):
+                    kind[(i, j)] = "item"
+        self.last_unknown = []
+        if not kind:
+            return []
+        bg = self.background(screen)
+        gray_screen = cv2.cvtColor(screen, cv2.COLOR_BGR2GRAY)
+        small_screen = cv2.resize(gray_screen, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+        prep = self._leftover_templates(c, bg)
+        sizes = sorted({(t.cw, t.ch) for t in self.templates}, key=lambda s: -s[0] * s[1])
+        found, used = [], set()
+
+        def full_score(k, x, y):
+            """Точное сравнение в полном размере: в цвете и в сером, лучшее из двух."""
+            tpl, tgray, mask = prep[k][0], prep[k][1], prep[k][2]
+            th, tw = tpl.shape[:2]
+            y0, x0 = max(0, y - 5), max(0, x - 5)
+            win = screen[y0:y + th + 5, x0:x + tw + 5]
+            if win.shape[0] < th or win.shape[1] < tw:
+                return -1.0, (x0, y0)
+            sc, loc = -1.0, (0, 0)
+            for a, b in ((win, tpl), (gray_screen[y0:y + th + 5, x0:x + tw + 5], tgray)):
+                r = np.nan_to_num(cv2.matchTemplate(a, b, cv2.TM_CCOEFF_NORMED, mask=mask),
+                                  nan=0.0, posinf=0.0, neginf=0.0)
+                _, s_, _, l_ = cv2.minMaxLoc(r)
+                if s_ > sc:
+                    sc, loc = float(s_), l_
+            return sc, (x0 + loc[0], y0 + loc[1])
+
+        for (i, j) in sorted(kind, key=lambda ij: (ij[1], ij[0])):
+            if (i, j) in used:
+                continue
+            red = kind[(i, j)] == "red"
+            x, y = int(round(ox + i * c)), int(round(oy + j * c))
+            # та же картинка на том же месте уже не узнавалась (обычная база) — не тратим время снова
+            sig = (i, j, cv2.resize(screen[y:y + int(c), x:x + int(c)], (8, 8),
+                                    interpolation=cv2.INTER_AREA).tobytes())
+            fails = self.__dict__.setdefault("_left_fail", set())
+            if sig in fails:
+                continue
+            # 1) быстрый отбор: серое, в половину размера — по всем иконкам подходящего размера
+            rough = []
+            for cw, ch in sizes:
+                cells = {(i + a, j + b) for a in range(cw) for b in range(ch)}
+                if not cells <= set(kind) or cells & used:
+                    continue
+                for k, t in enumerate(self.templates):
+                    if (t.cw, t.ch) != (cw, ch):
+                        continue
+                    st = prep[k][3]
+                    th, tw = st.shape[:2]
+                    sy, sx = max(0, (y - 6) // 2), max(0, (x - 6) // 2)
+                    win = small_screen[sy:sy + th + 6, sx:sx + tw + 6]
+                    if win.shape[0] < th or win.shape[1] < tw:
+                        continue
+                    # без маски: прозрачные места иконки уже залиты цветом фона — так в разы быстрее
+                    r = np.nan_to_num(cv2.matchTemplate(win, st, cv2.TM_CCOEFF_NORMED),
+                                      nan=0.0, posinf=0.0, neginf=0.0)
+                    rough.append((float(r.max()), k, cells))
+            if not rough:
+                continue
+            rough.sort(key=lambda b: -b[0])
+            # 2) точное сравнение — только лучшие кандидаты
+            best = []
+            for _, k, cells in rough[:15]:
+                sc, (bx, by) = full_score(k, x, y)
+                best.append((sc, k, bx, by, cells))
+            if not best:
+                continue
+            best.sort(key=lambda b: -b[0])
+            top = best[0]
+            t = self.templates[top[1]]
+            second = next((b[0] for b in best[1:] if self.templates[b[1]].entry.get("_art") is None
+                           or self.templates[b[1]].entry.get("_art") != t.entry.get("_art")), 0.0)
+            if t.cw * t.ch == 1:
+                need, margin = (max(self.RED_MIN, 0.68), self.RED_MARGIN) if red else (self.SMALL_MIN, self.SMALL_MARGIN)
+            else:
+                need, margin = (self.RED_MIN, self.RED_MARGIN) if red else (self.LEFT_MIN, self.LEFT_MARGIN)
+            if top[0] >= need and top[0] - second >= margin:
+                n_w, n_h = int(round(t.cw * c)), int(round(t.ch * c))
+                found.append({"entry": t.entry, "x": top[2], "y": top[3], "w": n_w, "h": n_h,
+                              "score": top[0], "rescue": True, "red_rescue": red})
+                used |= top[4]
+                log.info("Добор (%s): %s (%.2f, следующий %.2f)", "красная" if red else "обычная",
+                         t.entry["name"], top[0], second)
+            else:
+                if len(fails) > 2000:
+                    fails.clear()
+                fails.add(sig)
+        # что так и не узнали — группы соседних клеток (рамка «наведи», чтобы вещь не пропала молча)
+        rest = set(kind) - used
+        groups = []
+        while rest:
+            stack, comp = [rest.pop()], set()
+            while stack:
+                a = stack.pop()
+                comp.add(a)
+                for d in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    n = (a[0] + d[0], a[1] + d[1])
+                    if n in rest:
+                        rest.discard(n)
+                        stack.append(n)
+            i0, i1 = min(a for a, _ in comp), max(a for a, _ in comp)
+            j0, j1 = min(b for _, b in comp), max(b for _, b in comp)
+            # сплошной прямоугольник размером с предмет (до 2x4) — одна рамка; иначе где кончается
+            # одна вещь и начинается другая, не видно — рамка на каждую клетку
+            gw, gh = i1 - i0 + 1, j1 - j0 + 1
+            boxes = ([(i0, j0, gw, gh)] if gw <= 2 and gh <= 4 and len(comp) == gw * gh
+                     else [(a, b, 1, 1) for a, b in sorted(comp)])
+            for bi, bj, bw, bh in boxes:
+                groups.append({"x": int(round(ox + bi * c)), "y": int(round(oy + bj * c)),
+                               "w": int(round(bw * c)), "h": int(round(bh * c)),
+                               "red": any(kind.get((bi + a, bj + b)) == "red" for a in range(bw) for b in range(bh))})
+        self.last_unknown = groups
+        return found
+
     # ---------- предметы, частично закрытые курсором / рамкой выделения ----------
     @staticmethod
     def _tile_score(patch, tpl, mask, tile=None):

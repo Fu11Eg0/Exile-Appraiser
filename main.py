@@ -1,4 +1,4 @@
-"""PoE 2 Ritual Price Checker.
+"""Exile Appraiser — price overlay for Path of Exile 2.
 
 Запуск с ярлыка открывает панель со всеми настройками; крестик прячет её в трей.
 Клавиши по умолчанию (меняются в панели, вкладка «Клавиши»):
@@ -74,8 +74,14 @@ DEFAULT_CONFIG = {
     "read_stacks": True,         # читать число в стопке и умножать цену
     "expedition": True,          # прайсчек Экспедиции: окно рецептов Runeshape Combinations
     "rumours": True,
+    "exp_keep_div": 1.0,         # Экспедиция: награда рецепта от стольких div — джекпот со звуком (Fubgun: «оставить»)
     "tablets": True,
     "tablet_farm": True,         # Irradiated: пометка «для фарма табличек» (Waystones 30%+ и Effectiveness 10%+)
+    "tablet_farm_exp": True,     # Irradiated: пометка «для Экспедиции» (Fubgun: +мод карты и эффект/редкость/рарки)
+    "waystones": True,           # режим «Карты»: цена и оценка вейстоуна при наведении
+    "waystone_exp": True,        # пометка «для экспедиции» на картах (8 модов, эффективность монстров)
+    "waystone_danger": True,     # пометка «⚠ опасно»: монстры наносят доп. урон стихией / хаосом
+    "tablet_hourly": True,       # скрипт цен в браузере повторяет сбор каждый час, пока вкладка открыта
     "hover_price": True,         # окно ритуала: навёл на предмет без цены — цена по названию из тултипа             # таблички: оценка по тултипу при наведении (тайник, инвентарь)             # Экспедиция: оценка слухов острова в окне Uncharted Waters (логбук)
     "colors": {"jackpot": "#FFC832", "good": "#35E07A", "mid": "#8AB4F8", "trash": "#FF5050"},
     "label_font_size": 0,        # 0 — подбирается по размеру клетки
@@ -102,6 +108,8 @@ DEFAULT_CONFIG = {
     "sound_file": "",            # пусто — стандартный мягкий колокольчик
     "sound_volume": 0.6,
     "auto_find_window": True,    # искать окно ритуала на экране автоматически
+    "ritual": True,              # режим «Ритуал»: цены на награды ритуала
+    "mark_unknown": False,       # серая рамка «наведи ?» на вещи, которую не узнали (обычные базы тоже попадут)
     "update_repo": "",           # владелец/репозиторий на GitHub, откуда брать обновления
     "auto_check_updates": True,
     "guide_done": False,         # гайд для новичков уже показан
@@ -169,7 +177,9 @@ def load_config() -> dict:
         except OSError:
             pass
     if not cfg.get("update_repo"):  # на всякий случай — официальный проект автора
-        cfg["update_repo"] = "Fu11Eg0/poe2-ritual-pricer"
+        cfg["update_repo"] = "Fu11Eg0/Exile-Appraiser"
+    if cfg.get("update_repo", "").lower() in ("fu11eg0/poe2-ritual-pricer", "fu11eg0/exile-appraiser"):   # переименован (1.8.0)
+        cfg["update_repo"] = "Fu11Eg0/Exile-Appraiser"
     CONFIG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
     return cfg
 
@@ -200,7 +210,7 @@ class App:
         import theme
         if sys.platform == "win32":  # своя иконка на панели задач, а не иконка Python
             try:
-                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PoE2RitualPricer")
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ExileAppraiser")
             except Exception:
                 pass
         self.app_dir, self.cache_dir = APP_DIR, CACHE_DIR
@@ -254,6 +264,9 @@ class App:
 
         log.info("Оверлей %s скриншотов", "исключён из" if self.overlay.capture_safe
                  else "попадает на (старая Windows) — перед сканом будет прятаться на миг")
+        if sys.platform == "win32":                 # автозапуск под старым именем программы → под новым
+            import dashboard as _dash
+            threading.Thread(target=_dash.migrate_autostart, args=(self.app_dir,), daemon=True).start()
         from tray import Tray
         from dashboard import Dashboard
         self.dashboard = Dashboard(self)
@@ -279,6 +292,7 @@ class App:
         self.root.after(50, self._poll)
         self.root.after(1500, self._status_tick)
         self.root.after(6000, self._tab_market_poll)      # скачанный файл с ценами табличек
+        threading.Thread(target=self._daily_market_loop, daemon=True).start()   # цены табличек и карт с GitHub
 
     def _status_tick(self):
         """Раз в 5 секунд: цвет иконки в трее и индикаторы на главной странице панели."""
@@ -365,6 +379,11 @@ class App:
             self.overlay.set_show_on_capture(self.cfg.get("show_on_capture", False))
         elif what == "sound":
             self._sound_path = None
+        elif what == "modes":                     # режим выключили — убираем его цены с экрана
+            if not self.cfg.get("ritual", True) and self.shown_hits:
+                self.q.put(("auto_hide",))
+            if not self.cfg.get("expedition", True) and getattr(self, "exp_shown", False):
+                self._exp_hide()
 
     def play_jackpot(self, force=False):
         if not (self.cfg.get("sound_enabled", True) or force):
@@ -689,18 +708,22 @@ class App:
         from urllib.parse import quote
         league = (self.db.league if self.db else None) or self.cfg.get("league") or "Standard"
         rules, _ = T._load_rules()
-        js = M.script(league, rules)
+        hourly = bool(self.cfg.get("tablet_hourly", True))
+        js = M.script(league, rules, hourly=hourly)
         self.root.clipboard_clear()
         self.root.clipboard_append(js)
         self.root.update()
         webbrowser.open(f"https://www.pathofexile.com/trade2/search/poe2/{quote(league)}")
         self._tab_wait_until = time.time() + 45 * 60
-        log.info("Обновление цен табличек: скрипт скопирован, жду файл в «Загрузках»")
+        log.info("Обновление цен табличек и карт: скрипт скопирован, жду файл в «Загрузках»")
         from toast import Toast
-        Toast(self.root, tr("Цены табличек: скрипт скопирован"),
+        more = tr(" Дальше скрипт сам обновляет цены каждый час (по частям, чтобы не упереться в лимит трейда), "
+                  "пока вкладка трейда открыта — её можно свернуть. Если Chrome спросит про скачивание "
+                  "нескольких файлов — разреши. Пока идёт первый сбор, сам на трейде лучше не искать.") if hourly else ""
+        Toast(self.root, tr("Цены табличек и карт: скрипт скопирован"),
               tr("В открывшемся трейде нажми F12 → вкладка Console → Ctrl+V → Enter "
-                 "(Chrome в первый раз попросит набрать allow pasting). Поиски идут ~10 минут, "
-                 "потом браузер скачает файл — программа подхватит его сама."), seconds=40)
+                 "(Chrome в первый раз попросит набрать allow pasting). Поиски идут ~35 минут, "
+                 "потом браузер скачает файл — программа подхватит его сама.") + more, seconds=45)
 
     def _tab_market_poll(self):
         import tablet_market as M
@@ -712,14 +735,39 @@ class App:
         if got:
             self._tab_wait_until = 0
             from toast import Toast
-            Toast(self.root, tr("Цены табличек обновлены"),
-                  tr("Таблички теперь оцениваются по лотам с трейда — с учётом силы модов."), seconds=8)
+            first = not getattr(self, "_tab_got_once", False)
+            self._tab_got_once = True
+            if first:                                   # каждый час не надоедаем — только первый раз
+                Toast(self.root, tr("Цены табличек и карт обновлены"),
+                      tr("Таблички и карты теперь оцениваются по лотам с трейда."), seconds=8)
             try:
                 self.dashboard.refresh_tablets_info()
             except Exception:
                 pass
         waiting = time.time() < getattr(self, "_tab_wait_until", 0)
         self.root.after(5000 if waiting else 60000, self._tab_market_poll)
+
+    def _daily_market_loop(self):
+        """Ежедневный файл цен табличек и карт (собирается на GitHub): при запуске и потом каждые 3 часа.
+        Без браузера и без обновления программы — это только данные."""
+        import tablet_market as M
+        time.sleep(20)                                   # пусть сначала загрузятся цены poe.ninja
+        while True:
+            try:
+                league = (self.db.league if self.db else None) or self.cfg.get("league")
+                got = M.fetch_daily(APP_DIR, self.cfg.get("update_repo") or "", league)
+                if got:
+                    self.root.after(0, self._daily_market_got)
+            except Exception as e:
+                log.info("Цены табличек и карт с GitHub недоступны: %s", e)
+            time.sleep(3 * 3600)
+
+    def _daily_market_got(self):
+        try:
+            self.dashboard.refresh_tablets_info()
+            self.dashboard.refresh_modes()
+        except Exception:
+            pass
 
     def _tab_market_stale(self):
         """Цен с трейда нет или им больше 3 дней — напоминаем (не чаще раза в сутки)."""
@@ -921,6 +969,9 @@ class App:
 
     # ---------- ручной скан ----------
     def _manual_scan(self, source="manual"):
+        if not self.cfg.get("ritual", True):
+            self.overlay.message(None, tr("Режим «Ритуал» выключен — включи его в панели"), "#FFC832", 3)
+            return
         if not self.cfg.get("region") and not self.cfg.get("auto_find_window", True):
             self.overlay.message(None, tr("Сначала выбери область окна награды"), "#FFC832", 5)
             return
@@ -1093,7 +1144,8 @@ class App:
         while True:
             time.sleep(0.1)
             try:
-                if (not self.cfg.get("tablets", True) or sys.platform != "win32"
+                tab_on, way_on = self.cfg.get("tablets", True), self.cfg.get("waystones", True)
+                if (not (tab_on or way_on) or sys.platform != "win32"
                         or self.shown_hits or getattr(self, "exp_shown", False) or not self.db):
                     continue
                 if not ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
@@ -1123,28 +1175,58 @@ class App:
                 y1 = min(mon["top"] + mon["height"], pos[1] + int(0.25 * mon["height"]))
                 img = np.ascontiguousarray(np.array(sct.grab({"left": x0, "top": y0, "width": x1 - x0,
                                                                "height": y1 - y0}))[:, :, :3])
-                r = T.read(img, scale=1.5 if mon["height"] <= 1200 else 1.0, db=self.db)
-                if not r:
+                sc = 1.5 if mon["height"] <= 1200 else 1.0
+                memo = {}
+
+                def ocr_once(g):                           # один снимок — одно распознавание на оба вида
+                    if "v" not in memo:
+                        from expedition import win_ocr_lines
+                        memo["v"] = win_ocr_lines(g)
+                    return memo["v"]
+                r = T.read(img, ocr=ocr_once, scale=sc, db=self.db) if tab_on else None
+                lines = []                                 # плашка: строка цены и строки пометок
+                if r:
+                    info, evl, (bx0, by0, bx1, by1) = r
+                    text = T.label(info, evl, self.db.fmt)
+                    log.info("[табличка] %s: %s", info["type"], text)
+                    lines.append((evl["tier"], text, False, info["type"]))
+                    marks = []
+                    if self.cfg.get("tablet_farm", True):
+                        marks.append(T.farm_check(info))       # Irradiated для фарма табличек (Maxroll)
+                    if self.cfg.get("tablet_farm_exp", True):
+                        marks.append(T.farm_exp_check(info))   # Irradiated для Экспедиции (Fubgun)
+                    for m in marks:
+                        if m and m[0]:                     # помечаем только подходящие
+                            log.info("[табличка] фарм: %s", m[1])
+                            lines.append(("good", m[1], False, "farm"))
+                elif way_on:
+                    import waystones as WS
+                    r = WS.read(img, ocr=ocr_once, scale=sc, db=self.db)
+                    if r:
+                        info, evw, (bx0, by0, bx1, by1) = r
+                        text = WS.label(info, evw, self.db.fmt)
+                        log.info("[карта] %s", text)
+                        lines.append((WS.tier_of(evw), text, evw is None, "waystone"))
+                        if self.cfg.get("waystone_exp", True):
+                            lvl, et = WS.expedition_check(info)
+                            if lvl:
+                                lines.append(("jackpot" if lvl == 2 else "good", et, False, "exp"))
+                        if self.cfg.get("waystone_danger", True):
+                            bad, dt = WS.danger_check(info)     # доп. урон стихией — опасная карта
+                            if bad:
+                                lines.append(("trash", dt, False, "danger"))
+                if not lines:
                     if shown_at:
                         self.q.put(("tab_hide",))
                         shown_at = None
                     continue
-                info, evl, (bx0, by0, bx1, by1) = r
-                text = T.label(info, evl, self.db.fmt)
-                log.info("[табличка] %s: %s", info["type"], text)
                 s = mon["height"] / 1080
                 cx, cy = x0 + (bx0 + bx1) / 2, y0 + by1 + 30 * s
-                region = [int(cx - 260 * s), int(cy - 20 * s), int(520 * s), int(40 * s)]
-                res = [{"x": 260 * s, "y": 20 * s, "w": 1, "h": 1, "score": 1.0, "badge": True, "name": info["type"],
-                        "value": 0.0, "tier": evl["tier"], "text": text, "trend": None, "lowconf": False,
-                        "defer": False, "mythic": False, "center": True}]
-                farm = T.farm_check(info)                  # Irradiated: годится ли для фарма табличек
-                if farm and farm[0] and self.cfg.get("tablet_farm", True):   # помечаем только подходящие
-                    ok, ftext = farm
-                    log.info("[табличка] фарм: %s", ftext)
-                    region[3] = int(84 * s)
-                    res.append(dict(res[0], y=62 * s, tier="good" if ok else "trash", text=ftext,
-                                    name="farm", silver=not ok))
+                region = [int(cx - 260 * s), int(cy - 20 * s), int(520 * s), int((40 + 42 * (len(lines) - 1)) * s)]
+                res = [{"x": 260 * s, "y": (20 + 42 * k) * s, "w": 1, "h": 1, "score": 1.0, "badge": True,
+                        "name": name, "value": 0.0, "tier": tier, "text": text, "trend": None, "lowconf": False,
+                        "defer": False, "mythic": False, "center": True, "silver": silver}
+                       for k, (tier, text, silver, name) in enumerate(lines)]
                 self.q.put(("tab_show", region, res))
                 shown_at = pos
             except Exception:
@@ -1322,6 +1404,9 @@ class App:
         for r in rows:
             is_best = r is best and not many_best and len(rows) > 1
             text = f"{r['rating']}  {r['mods']} · {r['map']}"
+            fb, _bad = R.note(r["key"])
+            if fb:
+                text += " · " + tr(fb)
             results.append({"x": bx - lx, "y": r["y"] - ly, "w": 1, "h": 1, "score": 1.0, "badge": True,
                             "trend": None, "lowconf": False, "defer": False, "mythic": False,
                             "name": r["key"], "value": 0.0, "tier": tier_of(r["rating"]), "best": is_best,
@@ -1365,8 +1450,9 @@ class App:
             v = r["entry"]["value"] * r["count"]
             c = self.db.to_chaos(v)
             mythic = v >= float(t.get("mythic_div") or 50)
-            tier = "jackpot" if (v >= t["jackpot_div"] or mythic) else "good" if c >= t["good_chaos"] \
-                else "mid" if c >= t["mid_chaos"] else "trash"
+            keep = float(self.cfg.get("exp_keep_div", 1.0) or 0)   # Fubgun: награда от 1 div — карту оставить
+            tier = "jackpot" if (v >= t["jackpot_div"] or mythic or (keep and v >= keep)) else \
+                "good" if c >= t["good_chaos"] else "mid" if c >= t["mid_chaos"] else "trash"
             text = self.db.fmt(v)                         # за всю стопку: «2x Orb» рядом в той же строке
             is_best = r is best
             if tier == "trash" and self.cfg.get("hide_trash") and not is_best:
@@ -1388,6 +1474,9 @@ class App:
             interval = float(self.cfg.get("auto_interval", 0.25))
             # пока цены на экране — проверяем чаще, чтобы убрать их сразу после закрытия окна
             time.sleep(min(interval, 0.12) if self.shown_hits else interval)
+            if not self.cfg.get("ritual", True):      # режим «Ритуал» выключен
+                prev = None
+                continue
             mode = self.cfg.get("auto_mode", "after_hotkey")
             rescan = mode == "always" or (mode == "after_hotkey" and self.watching)
             if mode == "always" and not self.cfg.get("region") and self.matcher and not self.scan_lock.locked():
@@ -1582,6 +1671,7 @@ class App:
 
             # Размер клеток и их положение — по линиям сетки окна ритуала
             dunknown = []                          # отложенные вещи без цены
+            unknown = []                           # занятые клетки, которые не узнал ни один проход
             grid = self._measure_cell(frame, screen_h)
             if grid:
                 cell = grid["cell"]
@@ -1619,9 +1709,11 @@ class App:
                 if grid:  # предметы под курсором / рамкой выделения
                     hits += self.matcher.find_occluded(frame, grid, hits)
                     hits = self.matcher.refine_small(frame, hits, grid)  # похожие омены / свитки
+                    hits += self.matcher.find_leftovers(frame, grid, hits)  # добор: красный фон, блёклые, кольца/амулеты
                     # отложенные предметы: вся вещь в одной клетке, серая, со знаком ритуала в углу
                     dfound, dunknown = self.matcher.find_deferred(frame, grid, hits)
                     hits += dfound
+                    unknown = list(getattr(self.matcher, "last_unknown", []))
                 if self.cfg.get("read_stacks", True):
                     self._read_stacks(frame, hits, cell)
                 self._read_tiers(frame, hits)
@@ -1639,6 +1731,16 @@ class App:
                                 "name": tr("Отложенный предмет"), "value": 0.0, "tier": "trash",
                                 "text": tr("отложен"), "trend": None, "lowconf": False, "defer": False,
                                 "mythic": False, "silver": True})
+            if self.cfg.get("mark_unknown", False):
+                taken = [(r["x"], r["y"], r["w"], r["h"]) for r in results]
+                for u in unknown:       # вещь видна, но не узнана: серая рамка — наведи курсор, цена по названию
+                    cx, cy = u["x"] + u["w"] / 2, u["y"] + u["h"] / 2
+                    if any(x <= cx <= x + w and y <= cy <= y + h for x, y, w, h in taken):
+                        continue
+                    results.append({"x": u["x"], "y": u["y"], "w": u["w"], "h": u["h"], "score": 0.0,
+                                    "name": tr("Не узнан"), "value": 0.0, "tier": "trash",
+                                    "text": tr("наведи ?"), "trend": None, "lowconf": False, "defer": False,
+                                    "mythic": False, "silver": True, "unknown": True})
             log.info("[%s] найдено %d предметов за %.2f c", source, len(results), time.time() - t0)
 
             if not results:
@@ -1943,7 +2045,8 @@ class App:
             r = {**{k: hit[k] for k in ("x", "y", "w", "h", "score")},
                  "name": e["name"], "value": v, "tier": tier, "text": text,
                  "trend": trend if trend is not None and abs(trend) >= 15 else None,
-                 "lowconf": e.get("kind") == "unique" and e.get("listings") is not None and e["listings"] < 5,
+                 "lowconf": (e.get("kind") == "unique" and e.get("listings") is not None and e["listings"] < 5)
+                            or bool(hit.get("rescue")),        # узнан на красном фоне «по лучшему из всех» — с «?»
                  "defer": defer, "mythic": mythic, "deferred": bool(hit.get("deferred"))}
             results.append(r)
             total += v
@@ -1979,7 +2082,7 @@ if __name__ == "__main__":
         i18n.set_language(load_config().get("language", "auto"))
         if sys.platform == "win32":
             ctypes.windll.user32.MessageBoxW(None, tr("Прайс-чекер уже запущен — смотри иконку возле часов."),
-                                             "PoE 2 Ritual Pricer", 0x40)
+                                             "Exile Appraiser", 0x40)
         sys.exit(0)
     App().run()
     import os

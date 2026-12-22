@@ -1,0 +1,21 @@
+name: Market probe
+
+# Разовая проверка: пускает ли трейд PoE 2 запросы с серверов GitHub.
+# Запуск вручную: вкладка Actions → Market probe → Run workflow.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Probe trade
+        run: python market_probe.py "Conquerors of Wraeclast"

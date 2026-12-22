@@ -49,6 +49,25 @@ ALIASES = {
 }
 RANK = ["S+", "S", "A+", "A", "B+", "B", "C", "D"]
 
+# Заметки по гайду Fubgun (Mobalytics, Expedition 1.0). Боссы из гайда — стоит брать; из уникальных карт
+# хороша только Fallen Skies (гарантирован Perfect Flux), остальные автор не советует.
+FUBGUN = {
+    "fallen stars":       ("гарантирован Perfect Flux", 0),
+    "stardrinker":        ("стоит брать · Uhtred — Runeseeker's Call", 0),
+    "origin of the fall": ("стоит брать", 0),
+    "last to fall":       ("стоит брать", 0),
+    "end of the circle":  ("стоит брать", 0),
+    "reflective waters":  ("не стоит", 1),
+    "all that glitters":  ("не стоит", 1),
+    "almost paradise":    ("не стоит", 1),
+    "a good fellow":      ("не стоит", 1),
+}
+
+
+def note(key):
+    """Заметка (по гайду Fubgun) к слуху → (текст, «не советует»: 1/0) или (None, 0)."""
+    return FUBGUN.get(key, (None, 0))
+
 _tpl = None
 
 

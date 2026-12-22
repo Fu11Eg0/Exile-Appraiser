@@ -75,7 +75,37 @@ def _service(d, c):  # шестерёнка
     d.ellipse((64, 64, 96, 96), outline=c, width=W - 2)
 
 
-DRAW = {"home": _home, "prices": _prices, "keys": _keys, "scan": _scan, "look": _look,
+def _ritual(d, c):   # круг ритуала: кольцо, вписанный треугольник, огонёк в центре
+    d.ellipse((18, 18, 142, 142), outline=c, width=W)
+    pts = [(80 + 62 * math.cos(math.radians(a)), 80 + 62 * math.sin(math.radians(a))) for a in (-90, 30, 150)]
+    d.line(pts + [pts[0]], fill=c, width=W - 3, joint="curve")
+    for x, y in pts:
+        d.ellipse((x - 11, y - 11, x + 11, y + 11), fill=c)
+    d.polygon([(80, 62), (92, 88), (80, 100), (68, 88)], fill=c)
+
+
+def _tablets(d, c):  # каменная табличка с гравировкой
+    d.rounded_rectangle((34, 20, 126, 142), 22, outline=c, width=W)
+    d.line([(56, 54), (104, 54)], fill=c, width=W - 2)
+    d.line([(56, 80), (104, 80)], fill=c, width=W - 2)
+    d.line([(56, 106), (88, 106)], fill=c, width=W - 2)
+
+
+def _expedition(d, c):  # компас
+    d.ellipse((18, 18, 142, 142), outline=c, width=W)
+    d.polygon([(80, 34), (96, 80), (80, 126), (64, 80)], outline=c, width=W - 3)
+    d.polygon([(80, 34), (96, 80), (64, 80)], fill=c)
+    d.ellipse((74, 74, 86, 86), fill=c)
+
+
+def _waystones(d, c):  # вейстоун: огранённый камень-ромб с гранями
+    d.polygon([(80, 16), (130, 62), (80, 144), (30, 62)], outline=c, width=W)
+    d.line([(30, 62), (130, 62)], fill=c, width=W - 3)
+    d.line([(56, 62), (80, 144), (104, 62)], fill=c, width=W - 3)
+    d.line([(56, 62), (80, 16), (104, 62)], fill=c, width=W - 3)
+
+
+DRAW = {"waystones": _waystones, "ritual": _ritual, "tablets": _tablets, "expedition": _expedition, "home": _home, "prices": _prices, "keys": _keys, "scan": _scan, "look": _look,
         "overlay": _overlay, "sound": _sound, "league": _league, "service": _service}
 
 

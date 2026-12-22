@@ -1,7 +1,7 @@
 """Инструмент автора: ключ подписи и сборка релиза для GitHub.
 
   python make_release.py keygen   — один раз: создать ключ подписи
-  python make_release.py build    — собрать dist/poe2_ritual_pricer.zip и подпись .sig
+  python make_release.py build    — собрать dist/exile_appraiser.zip и подпись .sig
   python make_release.py sign-setup — скачать установщик, который собрал GitHub, и подписать его
   python make_release.py publish  — ВСЁ СРАЗУ (release.bat): версия, проверка, zip, релиз, подпись установщика
 
@@ -72,14 +72,14 @@ def sign_setup():
     repo = (APP_DIR / "update_repo.txt").read_text("utf-8").strip()
     version = (APP_DIR / "VERSION").read_text().strip()
     req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases/latest",
-                                 headers={"User-Agent": "PoE2RitualPricer-release", "Accept": "application/vnd.github+json"})
+                                 headers={"User-Agent": "ExileAppraiser-release", "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         info = json.load(r)
     tag = info.get("tag_name", "")
     if tag.lstrip("vV") != version:
         sys.exit(f"Последний релиз на GitHub — {tag}, а в VERSION {version}. Опубликуй релиз v{version} "
                  f"(и отметь его Latest), потом запусти снова.")
-    name = f"PoE2RitualPricer-Setup-{version}.exe"
+    name = f"ExileAppraiser-Setup-{version}.exe"
     assets = {a["name"]: a["browser_download_url"] for a in info.get("assets", [])}
     if name not in assets:
         sys.exit(f"В релизе {tag} ещё нет {name}.\nGitHub собирает его ~5 минут после публикации "
@@ -88,7 +88,7 @@ def sign_setup():
     if not url.startswith(f"https://github.com/{repo}/releases/download/"):
         sys.exit(f"Странная ссылка на установщик: {url}")
     print(f"Скачиваю {name}…")
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "PoE2RitualPricer-release"}),
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ExileAppraiser-release"}),
                                 timeout=300) as r:
         data = r.read()
     print(f"Размер: {len(data) / 1024 / 1024:.1f} МБ, SHA-256: {hashlib.sha256(data).hexdigest()}")
@@ -133,12 +133,12 @@ def build():
     if key is None:
         sys.exit("Пароль не подошёл. Ничего не собрано — запусти release_2_build.bat ещё раз.")
     DIST.mkdir(exist_ok=True)
-    out = DIST / "poe2_ritual_pricer.zip"
-    sig_file = DIST / "poe2_ritual_pricer.zip.sig"
+    out = DIST / "exile_appraiser.zip"
+    sig_file = DIST / "exile_appraiser.zip.sig"
     sig_file.unlink(missing_ok=True)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for p in files:
-            z.write(p, f"poe2_ritual_pricer/{p.name}")
+            z.write(p, f"exile_appraiser/{p.name}")
     sig = key.sign(out.read_bytes())
     sig_file.write_text(base64.b64encode(sig).decode() + "\n")
     print()
@@ -148,9 +148,9 @@ def build():
     print(f"   ТЕГ РЕЛИЗА СТРОГО: v{version}   (он должен совпадать с файлом VERSION)")
     print("=" * 60)
     print("Теперь создай релиз на GitHub с тегом", f"v{version}", "и прикрепи оба файла из папки dist:")
-    print("   poe2_ritual_pricer.zip  и  poe2_ritual_pricer.zip.sig")
+    print("   exile_appraiser.zip  и  exile_appraiser.zip.sig")
     print("Или одной командой (если установлен GitHub CLI):")
-    print(f'   gh release create v{version} dist/poe2_ritual_pricer.zip dist/poe2_ritual_pricer.zip.sig '
+    print(f'   gh release create v{version} dist/exile_appraiser.zip dist/exile_appraiser.zip.sig '
           f'--title "v{version}" --notes "Что нового: ..."')
 
 
@@ -193,12 +193,12 @@ def _build_zip(key, version):
     files = sorted(p for p in APP_DIR.iterdir()
                    if p.is_file() and INCLUDE.match(p.name) and p.name not in EXCLUDE)
     DIST.mkdir(exist_ok=True)
-    out = DIST / "poe2_ritual_pricer.zip"
-    sig_file = DIST / "poe2_ritual_pricer.zip.sig"
+    out = DIST / "exile_appraiser.zip"
+    sig_file = DIST / "exile_appraiser.zip.sig"
     sig_file.unlink(missing_ok=True)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for p in files:
-            z.write(p, f"poe2_ritual_pricer/{p.name}")
+            z.write(p, f"exile_appraiser/{p.name}")
     sig_file.write_text(base64.b64encode(key.sign(out.read_bytes())).decode() + "\n")
     return out, sig_file, files
 
@@ -289,7 +289,7 @@ def publish():
           "--title", tag, "--notes", notes, "--latest"])
 
     # 5. ждём установщик, который соберёт GitHub, и подписываем его
-    setup = f"PoE2RitualPricer-Setup-{version}.exe"
+    setup = f"ExileAppraiser-Setup-{version}.exe"
     print("GitHub собирает установщик (обычно 2–5 минут)", end="", flush=True)
     t0 = time.time()
     while True:
@@ -298,7 +298,7 @@ def publish():
         names = [a["name"] for a in api(f"repos/{repo}/releases/tags/{tag}").get("assets", [])]
         if setup in names:
             break
-        bad = [n for n in names if n.startswith("PoE2RitualPricer-Setup-")]
+        bad = [n for n in names if n.startswith("ExileAppraiser-Setup-")]
         if bad:
             sys.exit(f"\nGitHub собрал {bad[0]}, а нужен {setup}: версия в коде не совпала. Напиши Claude.")
         runs = json.loads(_run([gh, "run", "list", "--repo", repo, "--limit", "5",

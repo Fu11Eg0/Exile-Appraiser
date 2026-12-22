@@ -60,7 +60,7 @@ def _system_info(app):
     import status
     cfg = app.cfg
     lines = [
-        f"PoE 2 Ritual Pricer {getattr(app, 'version', '?')}",
+        f"Exile Appraiser {getattr(app, 'version', '?')}",
         f"время отчёта: {time.strftime('%Y-%m-%d %H:%M:%S')}",
         f"Windows: {platform.platform()}",
         f"Python: {platform.python_version()} ({'exe' if getattr(sys, 'frozen', False) else 'исходники'})",
@@ -88,7 +88,7 @@ def make_report(app, out_dir=None):
     from paths import DATA_DIR
     out_dir = Path(out_dir) if out_dir else _desktop()
     out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"RitualPricer_report_{time.strftime('%Y%m%d_%H%M%S')}.zip"
+    path = out_dir / f"ExileAppraiser_report_{time.strftime('%Y%m%d_%H%M%S')}.zip"
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("system.txt", _scrub(_system_info(app)))
         logf = DATA_DIR / "app.log"
@@ -150,5 +150,5 @@ def issue_url(repo, version):
     from urllib.parse import quote
     body = ("Что случилось:\n\n\nЧто ожидал:\n\n\n"
             f"Версия: {version}\n\n"
-            "Прикрепи сюда архив RitualPricer_report_….zip с рабочего стола (перетащи его в это поле).")
+            "Прикрепи сюда архив ExileAppraiser_report_….zip с рабочего стола (перетащи его в это поле).")
     return f"https://github.com/{repo}/issues/new?title={quote('Ошибка: ')}&body={quote(body)}"

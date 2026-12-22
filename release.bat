@@ -27,7 +27,7 @@ if exist "workflow\windows-installer.yml" (
   copy /y "workflow\windows-installer.yml" ".github\workflows\windows-installer.yml" >nul
 )
 echo ================================================================
-echo   Выпуск новой версии PoE 2 Ritual Pricer — всё в одном окне
+echo   Выпуск новой версии Exile Appraiser — всё в одном окне
 echo ================================================================
 echo  Тебе нужно будет: ввести номер версии, сделать Commit + Push в GitHub Desktop,
 echo  ввести пароль ключа подписи. Остальное (zip, релиз, установщик, подпись) — само.

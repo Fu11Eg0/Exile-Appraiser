@@ -93,9 +93,9 @@ class LayeredOverlay:
         self._proc = WNDPROC(lambda h, m, w, l: user32.DefWindowProcW(h, m, w, l))  # держим ссылку!
         hinst = kernel32.GetModuleHandleW(None)
         wc = WNDCLASSEXW(cbSize=ctypes.sizeof(WNDCLASSEXW), lpfnWndProc=self._proc, hInstance=hinst,
-                         lpszClassName="PoE2RitualPricerOverlay")
+                         lpszClassName="ExileAppraiserOverlay")
         user32.RegisterClassExW(ctypes.byref(wc))
-        self.hwnd = user32.CreateWindowExW(WS_EX, "PoE2RitualPricerOverlay", "Ritual Pricer overlay", WS_POPUP,
+        self.hwnd = user32.CreateWindowExW(WS_EX, "ExileAppraiserOverlay", "Exile Appraiser overlay", WS_POPUP,
                                            0, 0, 1, 1, None, None, hinst, None)
         if not self.hwnd:
             raise OSError("CreateWindowExW failed")

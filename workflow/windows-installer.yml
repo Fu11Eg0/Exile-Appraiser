@@ -1,6 +1,6 @@
 # Автоматическая сборка установщика для Windows.
 # Срабатывает, когда ты публикуешь релиз на GitHub: через ~5 минут к релизу добавятся
-# PoE2RitualPricer-Setup-X.Y.Z.exe (установщик) и PoE2RitualPricer-portable-X.Y.Z.zip.
+# ExileAppraiser-Setup-X.Y.Z.exe (установщик) и ExileAppraiser-portable-X.Y.Z.zip.
 name: Windows installer
 
 on:
@@ -41,7 +41,7 @@ jobs:
           choco install innosetup -y --no-progress
           $v = (Get-Content VERSION).Trim()
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$v" installer.iss
-          Compress-Archive -Path dist\PoE2RitualPricer -DestinationPath "dist\PoE2RitualPricer-portable-$v.zip"
+          Compress-Archive -Path dist\ExileAppraiser -DestinationPath "dist\ExileAppraiser-portable-$v.zip"
 
       - name: Attach to the release
         if: github.event_name == 'release'
@@ -54,7 +54,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: PoE2RitualPricer-windows
+          name: ExileAppraiser-windows
           path: |
             dist/*.exe
             dist/*portable*.zip

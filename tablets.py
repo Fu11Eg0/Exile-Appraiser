@@ -54,7 +54,30 @@ MODS = {
     "delirium_boss": "more likely to spawn unique bosses",
     "mirror_shards": "spawns increased mirror shards",
     "rogue_exile": "inhabited by additional rogue exile",
+    # 21.12.2026: проверка на 240 настоящих лотах трейда — ещё моды, у которых есть своя цена
+    "vaal_relic": "expeditions contain vaal relic",
+    "unique_rare_mod": "unique monsters have additional rare modifier",
+    "beacon_monsters": "vaal beacons summon additional monsters",
+    "boss_rarity": "increased rarity of items dropped by map bosses",
+    "boss_waystones": "increased quantity of waystones dropped by map bosses",
+    "pack_size": "increased pack size in map",
 }
+# Моды, которые бывают на табличках, но цену не меняют. Нужны, чтобы похожая строка не засчиталась
+# за отслеживаемый мод («Rarity of Items dropped by Map Bosses» ≠ «Quantity of Items dropped by Map Bosses»).
+DECOYS = ["increased gold found in map", "empowers the map boss of a map", "map has increased magic monsters",
+          "increased chance to contain shrines", "contains additional rare chests", "contains an additional strongbox",
+          "increased chance to contain strongboxes", "summoning circle", "increased chance to contain essences",
+          "delirium monsters in map have increased pack size", "increased chance to contain azmeri spirits",
+          "contains an additional essence", "abysses in map spawn increased monsters",
+          "increased pack size for monsters around vaal beacons", "map bosses grant increased experience",
+          "monsters from verisium remnants drop increased verisium", "chance for abyssal monsters in map to have abyssal",
+          "abyss pits in map are twice as likely", "contains an additional shrine",
+          "increased chance to contain rogue exiles", "expedition explosive area of effect",
+          "delirium fog in map dissipates", "desecrated currency from abysses", "extra pack of monsters around vaal beacons",
+          "increased expedition monster rarity", "surpassing chance to duplicate runic monsters",
+          "wombgifts have chance to drop one level higher", "breaches in map have increased pack size",
+          "applies increased deliriousness", "revived monsters from ritual altars", "chance to contain vruun",
+          "increased number of runic monster markers", "delirium fog in map lasts additional seconds"]
 NAMES = {"remnants": "of Remnants", "undertaking": "of Undertaking", "ancient_fiends": "of Ancient Fiends",
          "brimming": "Brimming", "challengers": "Challenger's", "champions": "of Champions",
          "crystal": "Vaal Crystal", "abounding": "Abounding", "simulacrum": "of the Simulacrum",
@@ -65,7 +88,9 @@ NAMES = {"remnants": "of Remnants", "undertaking": "of Undertaking", "ancient_fi
          "unstable_rares": "Unstable Rares", "rare_breach_eff": "Rare Breach", "hiveblood": "Hiveblood",
          "wombgifts": "Wombgifts", "beacon_unique": "Beacon Unique", "depths": "Abyssal Depths",
          "pit_effect": "Pit Effect", "fracturing": "Fracturing Mirrors", "delirium_boss": "Unique Boss",
-         "mirror_shards": "Mirror Shards", "rogue_exile": "Rogue Exile"}
+         "mirror_shards": "Mirror Shards", "rogue_exile": "Rogue Exile", "vaal_relic": "Vaal Relic",
+         "unique_rare_mod": "Unique +Rare mod", "beacon_monsters": "Beacon Monsters", "boss_rarity": "Boss Rarity",
+         "boss_waystones": "Boss Waystones", "pack_size": "Pack Size"}
 
 # тип → [(нужные моды, цена от, цена до — в divine)]; берётся самое дорогое подходящее сочетание.
 # Пустая запись () — цена таблички без ценных модов.
@@ -102,6 +127,34 @@ RULES = {
                (("unstable_rares", "rare_breach_eff"), 0.2, 0.25), (("undertaking",), 0.16, 0.2),
                (("unstable_rares", "challengers"), 0.12, 0.12), ((), 0.07, 0.1)],
 }
+# Общие моды, которые бывают на табличке любого типа и сами по себе стоят ~10–15c (21.12.2026: Delirium
+# с Rarity — 7484 лота от 9c, с Waystones — 3676 от 13c). Цену каждого на каждом типе берём с трейда;
+# если на табличке их несколько — оцениваем сочетание (см. tablet_market.evaluate).
+GENERIC = ["collectors", "cartographer", "brimming", "abounding", "challengers", "elevated", "pack_size"]
+for _t, _lst in RULES.items():
+    _singles = {c[0] for c, _lo, _hi in _lst if len(c) == 1}
+    for _g in GENERIC:
+        if _g not in _singles:
+            # перед пустой записью «без модов»; на Delirium общие моды ~12c, на остальных 1–3c
+            _lst.insert(len(_lst) - 1, ((_g,), 0.45, 0.55) if _t == "Delirium" else ((_g,), 0.04, 0.1))
+# свои моды каждого типа — по одному (нужны, чтобы оценивать рарки с сочетаниями, которых нет в таблице)
+TYPE_MODS = {"Expedition": ["ancient_fiends", "knowledge", "treasure", "preservation", "vaal_relic"],
+             "Breach": ["rare_breach_eff"], "Delirium": ["simulacrum", "undertaking"],
+             "Ritual": ["omens", "dogma", "defer_cost", "sacrifice_tribute", "undertaking"],
+             "Abyss": ["undertaking"], "Temple": ["undertaking", "unique_rare_mod", "beacon_monsters"],
+             "Overseer": ["hoards", "undertaking", "boss_rarity", "boss_waystones"]}
+for _t, _ks in TYPE_MODS.items():
+    _singles = {c[0] for c, _lo, _hi in RULES[_t] if len(c) == 1}
+    for _g in _ks:
+        if _g not in _singles:
+            RULES[_t].insert(len(RULES[_t]) - 1, ((_g,), 0.04, 0.1))
+RULES["Expedition"][0:0] = [(("remnants", "vaal_relic"), 0.5, 1.0)]
+RULES["Temple"][0:0] = [(("crystal", "unique_rare_mod"), 0.5, 1.0)]
+RULES["Overseer"][0:0] = [(("hoards", "boss_rarity"), 0.04, 0.1)]
+RULES["Ritual"][0:0] = [(("defer_cost", "dogma"), 0.45, 0.6), (("dogma", "sacrifice_tribute"), 0.2, 0.4),
+                        (("defer_cost", "sacrifice_tribute"), 0.2, 0.4)]
+RULES["Delirium"][0:0] = [(("collectors", "cartographer", "brimming"), 0.75, 1.0),
+                          (("collectors", "brimming"), 0.6, 0.9), (("collectors", "cartographer"), 0.55, 0.6)]
 DATA_DATE = "21.12.2026"
 # пороги оценки (в divine) — для цвета плашки
 JACKPOT, GOOD, MID = 1.0, 0.3, 0.1   # div: джекпот от 1 div (середина диапазона)
@@ -125,6 +178,7 @@ def letters(s):
 
 
 _PHRASES = {k: letters(v) for k, v in MODS.items()}
+_DECOYS = [("~" + str(i), letters(v)) for i, v in enumerate(DECOYS)]   # «~…» — не мод, только для сравнения
 
 
 def _has(line_l, phrase_l):
@@ -164,16 +218,45 @@ def parse(lines):
         ll = letters(L)
         if len(ll) < 12:
             continue
-        for k, ph in _PHRASES.items():
-            if k not in mods and _has(ll, ph):
-                mods.append(k)
-                m = re.search(r"\d+(?:\.\d+)?", L)
-                if m:                          # сила мода: «10% chance…», «38(30-40)%» → первое число
-                    vals[k] = float(m.group(0))
+        # каждой строке — один мод, самый похожий («Deferring Favours … costs» и «Rerolling Favours … costs»
+        # отличаются одним словом: раньше обе строки засчитывались обоим модам, и сила бралась не та)
+        best, best_sc = None, 0.0
+        for k, ph in list(_PHRASES.items()) + _DECOYS:
+            if k == "challengers" and not ll.startswith("monstershave"):
+                continue                       # «Abyssal / Rare Breach Monsters … Effectiveness» — другие моды
+            if ph in ll:
+                sc = 2.0 + len(ph) / 1000
+            elif _has(ll, ph):
+                m = difflib.SequenceMatcher(None, ll, ph, autojunk=False)
+                sc = sum(b.size for b in m.get_matching_blocks()) / len(ph)
+            else:
+                continue
+            if sc > best_sc:
+                best, best_sc = k, sc
+        if best and not best.startswith("~") and best not in mods:
+            mods.append(best)
+            m = re.search(r"\d+(?:\.\d+)?", L)
+            if m:                              # сила мода: «10% chance…», «38(30-40)%» → первое число
+                vals[best] = float(m.group(0))
     # «challengers» не путаем с «Rare Breach Monsters … Effectiveness»
     if "challengers" in mods and not any(re.search(r"^monsters have", L.strip().lower()) for L in lines):
         mods.remove("challengers")
-    return {"type": ttype, "mods": mods, "vals": {k: v for k, v in vals.items() if k in mods}}
+    # редкость: у рарной 3–4 мода (у магической максимум 2), у магической в названии приставка/суффикс
+    n_mods, inside, tline = 0, False, ""
+    for L in lines:
+        ll = letters(L)
+        if "usesremaining" in ll:
+            inside = True
+            continue
+        if "personalmapdevice" in ll or "canbeused" in ll:
+            inside = False
+        if inside and len(ll) >= 10:
+            n_mods += 1
+        if not tline and re.search(r"tab[l1i]et", L.lower()) and ttype.lower() in L.lower():
+            tline = ll
+    rarity = "rare" if n_mods >= 3 else ("magic" if n_mods >= 1 and tline and
+                                         tline != letters(ttype) + "tablet" else None)
+    return {"type": ttype, "mods": mods, "vals": {k: v for k, v in vals.items() if k in mods}, "rarity": rarity}
 
 
 def tier_of(lo, hi, floor=False):
@@ -226,7 +309,11 @@ def label(info, ev, fmt):
     parts = [NAMES.get(k, k) + (f" {roll[1]:g}%" if roll and roll[0] == k else "") for k in keys]
     combo = " + ".join(parts) if len(parts) <= 2 else f"{parts[0]} +{len(parts) - 1}"   # плашка не резиновая
     tail = f" · {combo}" if combo else ""
-    if ev.get("src") == "trade":
+    if not combo and ev.get("rarity"):
+        tail = " · " + {"rare": tr("рарная"), "magic": tr("магическая")}[ev["rarity"]]
+    if ev.get("approx"):
+        tail += " · " + tr("оценка по модам")
+    elif ev.get("src") == "trade":
         tail += " · " + tr("{n} лот.").format(n=ev["n"])
     return f"{word} · ~{price}{tail}"
 
@@ -263,6 +350,26 @@ def farm_check(info):
     # плашка не резиновая: доп. моды — числом (+2 = ещё два полезных мода)
     tail = f" · +{len(extra)}" if extra else ""
     return True, tr("✓ ДЛЯ ФАРМА") + " · " + " · ".join(got) + tail
+
+
+# Irradiated для Экспедиции (гайд Fubgun, Mobalytics 1.0): «Map has 1 additional random modifier» плюс
+# эффективность монстров, редкость монстров или больше редких монстров. Дешёвый вариант — 2 из 3 последних.
+EXP_EXTRA = [("challengers", "Effect"), ("abounding", "Monster Rarity"), ("brimming", "Rare")]
+EXP_SEARCH = '"additional random mod" "monsters have [0-9]+% inc|monster rarity|of rare monsters"'
+
+
+def farm_exp_check(info):
+    """Irradiated для фарма Экспедиции (Fubgun) → (ok, текст) или None."""
+    if info.get("type") != "Irradiated":
+        return None
+    from i18n import tr
+    vals = info.get("vals") or {}
+    got = [f"{name} {vals[k]:g}%" if k in vals else name for k, name in EXP_EXTRA if k in info["mods"]]
+    if "undertaking" in info["mods"] and got:
+        return True, tr("✓ ДЛЯ ЭКСПЕДИЦИИ") + " · " + tr("+мод карты") + " · " + " · ".join(got[:2])
+    if len(got) >= 2:
+        return True, tr("✓ для экспедиции (дешёвый вариант)") + " · " + " · ".join(got[:2])
+    return False, tr("для экспедиции не подходит")
 
 
 def read(region_bgr, ocr=None, scale=1.5, db=None):
