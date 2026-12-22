@@ -27,43 +27,84 @@ HEADERS = {
     "Accept": "application/json",
     "Content-Type": "application/json",
 }
-MAX_WAIT = 2 * 3600            # дольше ждать лимит не будем — пусть лучше запуск завтра
+MAX_WAIT = 2 * 3600 + 30 * 60   # дольше не ждём — запишем, что успели (остальное — вчерашнее)
 _started = time.time()
+SAFETY = 2                      # держимся на столько запросов ниже предела
 
 
 def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
 
+class Pacer:
+    """Темп запросов под лимиты трейда (5/10 с, 15/мин, 30/5 мин… — свои у поиска и у выдачи лотов).
+    Помним время своих запросов и ждём ровно столько, чтобы следующий не превысил ни одно окно, —
+    а не целое окно каждый раз. Если трейд считает больше, чем мы сделали (адрес сервера общий),
+    ждём, сколько он скажет."""
+
+    def __init__(self):
+        self.rules, self.log = {}, {}
+
+    def before(self, kind):
+        while True:
+            now, wait = time.time(), 0.0
+            mine = self.log.get(kind, [])
+            for mx, per in self.rules.get(kind, []):
+                inside = [t for t in mine if now - t < per]
+                room = mx - SAFETY
+                if room > 0 and len(inside) >= room:
+                    wait = max(wait, per - (now - inside[-room]) + 0.3)
+            if wait <= 0:
+                return
+            _sleep(wait)
+
+    def after(self, kind, hd):
+        now = time.time()
+        self.log.setdefault(kind, []).append(now)
+        self.log[kind] = [t for t in self.log[kind] if now - t < 21600]
+        rules = (hd.get("X-Rate-Limit-Ip") or "").split(",")
+        state = (hd.get("X-Rate-Limit-Ip-State") or "").split(",")
+        parsed, extra = [], 0.0
+        for k, rule in enumerate(rules):
+            try:
+                mx, per, _pen = (int(v) for v in rule.split(":"))
+                used, _, banned = (int(v) for v in state[k].split(":"))
+            except (ValueError, IndexError):
+                continue
+            parsed.append((mx, per))
+            mine = sum(1 for t in self.log[kind] if now - t < per)
+            if banned:                                   # штраф уже идёт
+                extra = max(extra, banned)
+            elif used >= mx - 1 and used > mine + 1:     # кто-то ещё тратит лимит с этого адреса
+                extra = max(extra, per / 2)
+        if parsed:
+            self.rules[kind] = parsed
+        if extra:
+            log(f"лимит трейда занят: пауза {extra:.0f} с")
+            _sleep(extra + 1)
+
+
+PACE = Pacer()
+
+
 def call(url, body=None):
-    """Запрос к трейду с соблюдением лимитов: перед пределом ждём, на 429 — сколько скажет трейд."""
+    kind = "search" if "/search/" in url else "fetch" if "/fetch/" in url else "other"
     for _ in range(8):
+        PACE.before(kind)
         req = urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None,
                                      headers=HEADERS, method="POST" if body is not None else "GET")
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
                 hd, data = r.headers, json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
+            PACE.after(kind, e.headers)
             if e.code == 429:
                 w = int(e.headers.get("Retry-After") or 60)
-                log(f"лимит трейда: пауза {w} с")
+                log(f"лимит трейда превышен: пауза {w} с")
                 _sleep(w + 2)
                 continue
             raise
-        wait = 0
-        rules = (hd.get("X-Rate-Limit-Ip") or "").split(",")
-        state = (hd.get("X-Rate-Limit-Ip-State") or "").split(",")
-        for k, rule in enumerate(rules):
-            try:
-                mx, per, _pen = (int(v) for v in rule.split(":"))
-                used = int(state[k].split(":")[0])
-            except (ValueError, IndexError):
-                continue
-            if used >= mx - 1:
-                wait = max(wait, per)
-        if wait:
-            log(f"у предела лимита: пауза {wait} с")
-            _sleep(wait + 1)
+        PACE.after(kind, hd)
         return data
     raise RuntimeError("трейд не отвечает")
 
@@ -189,9 +230,26 @@ def main():
             log(f"{n}/{total} карты {q['id']}: ошибка {e}")
             if "слишком долго" in str(e):
                 break
-    if ok < total * 0.5:                  # больше половины не удалось — старый файл лучше, чем дырявый
-        log(f"удалось только {ok} из {total} поисков — файл не обновляю")
+    # чего не успели — берём из вчерашнего файла (тот же лига): лучше вчерашняя цена, чем никакой
+    prev_path = sys.argv[3] if len(sys.argv) > 3 else ""
+    kept = 0
+    if prev_path:
+        try:
+            with open(prev_path, encoding="utf-8") as f:
+                prev = json.load(f)
+            if prev.get("league") == league:
+                for sect in ("results", "waystones"):
+                    for k, v in (prev.get(sect) or {}).items():
+                        if "rows" in v and "rows" not in (out[sect].get(k) or {}):
+                            out[sect][k] = v
+                            kept += 1
+        except (OSError, ValueError):
+            pass
+    if ok == 0:
+        log("ни один поиск не удался — файл не обновляю")
         sys.exit(1)
+    if kept:
+        log(f"не успели {kept} поисков — для них оставлены вчерашние данные")
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False)
     log(f"готово: {ok} из {total} поисков → {out_path}")

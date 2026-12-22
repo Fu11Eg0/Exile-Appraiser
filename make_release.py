@@ -85,7 +85,7 @@ def sign_setup():
         sys.exit(f"В релизе {tag} ещё нет {name}.\nGitHub собирает его ~5 минут после публикации "
                  f"(вкладка Actions на странице репозитория). Подожди, когда сборка станет зелёной, и запусти снова.")
     url = assets[name]
-    if not url.startswith(f"https://github.com/{repo}/releases/download/"):
+    if not url.lower().startswith(f"https://github.com/{repo}/releases/download/".lower()):
         sys.exit(f"Странная ссылка на установщик: {url}")
     print(f"Скачиваю {name}…")
     with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ExileAppraiser-release"}),
@@ -315,13 +315,48 @@ def publish():
     data = (tmp / setup).read_bytes()
     setup_sig = DIST / (setup + ".sig")
     setup_sig.write_text(base64.b64encode(key.sign(data)).decode() + "\n")
-    (tmp / setup).unlink()
     _run([gh, "release", "upload", tag, str(setup_sig), "--repo", repo, "--clobber"])
+    _legacy_copy(gh, repo, tag, setup, tmp / setup, setup_sig)
+    (tmp / setup).unlink()
     print(line)
     print(f"ГОТОВО: релиз {tag} опубликован и подписан.")
     print(f"   https://github.com/{repo}/releases/tag/{tag}")
     print("Установленные программы предложат обновиться сами.")
     print(line)
 
+LEGACY_SETUP = "PoE2RitualPricer-Setup-{v}.exe"   # так установщик назывался до 1.8.0
+
+
+def _legacy_copy(gh, repo, tag, setup, setup_file, setup_sig):
+    """Копия установщика под старым именем (+ та же подпись — байты те же): версии до 1.8.0 ищут
+    PoE2RitualPricer-Setup-*.exe — с ней они обновятся сами. Держим, пока у кого-то стоит старая версия."""
+    import shutil
+    old = LEGACY_SETUP.format(v=setup[len("ExileAppraiser-Setup-"):-len(".exe")])
+    old_exe, old_sig = DIST / old, DIST / (old + ".sig")
+    shutil.copyfile(setup_file, old_exe)
+    shutil.copyfile(setup_sig, old_sig)
+    _run([gh, "release", "upload", tag, str(old_exe), str(old_sig), "--repo", repo, "--clobber"])
+    old_exe.unlink()
+    print(f"Копия для старых версий: {old} (+ .sig)")
+
+
+def legacy():
+    """Для уже выпущенного релиза: python make_release.py legacy 1.8.0 — добавить копию под старым именем."""
+    version = sys.argv[2] if len(sys.argv) > 2 else (APP_DIR / "VERSION").read_text("utf-8").strip()
+    gh = _gh_path()
+    repo = (APP_DIR / "update_repo.txt").read_text("utf-8").strip()
+    tag, setup = f"v{version}", f"ExileAppraiser-Setup-{version}.exe"
+    tmp = DIST / "_setup"
+    tmp.mkdir(parents=True, exist_ok=True)
+    _run([gh, "release", "download", tag, "--repo", repo, "--pattern", setup, "--pattern", setup + ".sig",
+          "--dir", str(tmp), "--clobber"])
+    if not (tmp / (setup + ".sig")).exists():
+        sys.exit(f"В релизе {tag} нет подписи {setup}.sig — сначала release_3_sign_setup.bat.")
+    _legacy_copy(gh, repo, tag, setup, tmp / setup, tmp / (setup + ".sig"))
+    (tmp / setup).unlink()
+    (tmp / (setup + ".sig")).unlink()
+    print(f"ГОТОВО: в релизе {tag} есть установщик и под старым именем — версии 1.7.x обновятся сами.")
+
+
 if __name__ == "__main__":
-    {"keygen": keygen, "build": build, "sign-setup": sign_setup, "publish": publish}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: print(__doc__))()
+    {"keygen": keygen, "build": build, "sign-setup": sign_setup, "publish": publish, "legacy": legacy}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: print(__doc__))()

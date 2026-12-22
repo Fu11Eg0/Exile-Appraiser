@@ -23,14 +23,16 @@ concurrency:
 jobs:
   collect:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 170
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - name: Previous prices
+        run: curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/data/market.json" -o prev.json || echo "{}" > prev.json
       - name: Collect prices
-        run: python market_collect.py "${{ github.event.inputs.league }}" market.json
+        run: python market_collect.py "${{ github.event.inputs.league }}" market.json prev.json
       - name: Publish to branch data
         run: |
           git config user.name "github-actions[bot]"
