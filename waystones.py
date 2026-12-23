@@ -54,14 +54,28 @@ DANGER_TEXT = {"pen": "пробитие сопр. {v}%", "crit": "крит мо�
                "speed": "скорость монстров +{v}%", "damage": "урон монстров +{v}%"}
 
 
-def danger_check(info):
-    """Опасная карта → (True, «⚠ ОПАСНО · доп. урон: огонь 19%, хаос 18% · пробитие сопр. 12%»)."""
+# что можно отключить в «Карты → Опасные моды» (ключ, подпись)
+DANGER_KEYS = [("extra_fire", "доп. урон огнём"), ("extra_cold", "доп. урон холодом"),
+               ("extra_lightning", "доп. урон молнией"), ("extra_chaos", "доп. урон хаосом"),
+               ("extra_physical", "доп. физ. урон"), ("pen", "пробитие сопротивлений"),
+               ("crit", "крит монстров"), ("maxres", "минус к макс. сопротивлениям"),
+               ("recovery", "меньше восстановления жизни и ES"),
+               ("curse", "проклятия на игроке"),
+               ("proj", "доп. снаряды"), ("speed", "скорость монстров"), ("damage", "урон монстров")]
+
+
+def danger_check(info, off=()):
+    """Опасная карта → (True, «⚠ ОПАСНО · доп. урон: огонь 19%, хаос 18% · пробитие сопр. 12%»).
+    off — ключи модов, которые игрок не считает опасными для своего билда."""
     from i18n import tr
+    off = set(off or ())
     parts = []
-    ex = info.get("extra") or []
+    ex = [(e, v) for e, v in info.get("extra") or [] if "extra_" + e not in off]
     if ex:
         parts.append(tr("доп. урон: {p}").format(p=", ".join(f"{tr(ELEMENTS.get(e, e))} {v}%" for e, v in ex)))
     for key, v in info.get("danger") or []:
+        if key in off:
+            continue
         t = tr(DANGER_TEXT[key])
         parts.append(t.format(v=v) if v else t.replace(" +{v}%", "").replace(" −{v}%", "").replace(" {v}%", "")
                      .replace(" {v}", "").replace("+{v} ", ""))

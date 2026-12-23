@@ -24,6 +24,7 @@ ACTION_LABELS = {
     "refresh":  tr("Обновить цены с poe.ninja"),
     "settings": tr("Открыть эту панель"),
     "debug":    tr("Отладка: сохранить скрин и совпадения"),
+    "copy":     tr("Точная проверка (игра копирует текст предмета, Ctrl+C)"),
     "quit":     tr("Выйти из программы"),
 }
 
@@ -114,6 +115,7 @@ NAV = [
     ("tablets",    tr("Таблички"),   tr("Оценка табличек при наведении и отбор Irradiated для фарма")),
     ("expedition", tr("Экспедиция"), tr("Цены рецептов Runeshape и оценка слухов острова")),
     ("waystones",  tr("Карты"),      tr("Сводка вейстоуна при наведении: экспедиция и опасные моды")),
+    ("bosses",     tr("Боссы"),      tr("Что падает с боссов и почём: наведи на фрагмент, ключ или линейный гем")),
     ("prices",     tr("Цены"),       tr("Все цены с poe.ninja: поиск и сортировка")),
     ("keys",       tr("Клавиши"),    tr("Горячие клавиши и проверка, не заняты ли они игрой")),
     ("look",       tr("Вид"),        tr("Тема программы, валюта цен, палитры и цвета рамок")),
@@ -123,11 +125,12 @@ NAV = [
     ("service",    tr("Сервис"),     tr("Язык, обновления, отчёт об ошибке и файлы")),
 ]
 # Меню по группам: режимы (что программа умеет) → общее → редкие настройки в раскрывающемся «Дополнительно».
-NAV_GROUPS = [(None, ("home",)), (tr("Режимы"), ("ritual", "tablets", "expedition", "waystones")),
+NAV_GROUPS = [(None, ("home",)), (tr("Режимы"), ("ritual", "tablets", "expedition", "waystones", "bosses")),
               (tr("Общее"), ("prices", "keys", "look"))]
 MAIN_NAV = tuple(k for _, keys in NAV_GROUPS for k in keys)
 # режим → ключ настройки, который его включает
-MODES = {"ritual": "ritual", "tablets": "tablets", "expedition": "expedition", "waystones": "waystones"}
+MODES = {"ritual": "ritual", "tablets": "tablets", "expedition": "expedition", "waystones": "waystones",
+         "bosses": "bosses"}
 OLD_TABS = {"scan": "ritual"}            # вкладки до разделения на режимы
 
 
@@ -269,6 +272,7 @@ class Dashboard:
         self._tablets(self.pages["tablets"])
         self._expedition(self.pages["expedition"])
         self._waystones(self.pages["waystones"])
+        self._bosses(self.pages["bosses"])
         self._prices(self.pages["prices"])
         self._keys(self.pages["keys"])
         self._look(self.pages["look"])
@@ -365,6 +369,8 @@ class Dashboard:
             self._load_leagues()
         elif key == "home":
             self.refresh_indicators()
+        elif key == "bosses":
+            self._bosses_fill()
         if key in MODES or key == "home":
             self.refresh_modes()
 
@@ -401,8 +407,10 @@ class Dashboard:
             title, sub = next((t, s_) for k, t, s_ in NAV if k == key)
             tile = tk.Frame(grid, bg=T.PANEL_2, padx=11, pady=12, cursor="hand2",
                             highlightthickness=1, highlightbackground=T.BORDER)
-            tile.grid(row=0, column=n, sticky="nsew", padx=(0 if n == 0 else 8, 0))
-            grid.columnconfigure(n, weight=1, uniform="tiles")
+            col = n % 3                                  # три плитки в ряд — названия не обрезаются
+            tile.grid(row=n // 3, column=col, sticky="nsew", padx=(0 if col == 0 else 8, 0),
+                      pady=(0 if n < 3 else 8, 0))
+            grid.columnconfigure(col, weight=1, uniform="tiles")
             top = tk.Frame(tile, bg=T.PANEL_2)
             top.pack(fill="x")
             ic = tk.Label(top, image=self._mode_img(key, 24), bg=T.PANEL_2)
@@ -420,7 +428,7 @@ class Dashboard:
                 w.bind("<Button-1>", lambda e, k=key: self.select(k))
                 w.bind("<Enter>", lambda e, k=key: self._tile_hover(k, True))
                 w.bind("<Leave>", lambda e, k=key: self._tile_hover(k, False))
-        grid.bind("<Configure>", lambda e: [t[2].config(wraplength=max(110, e.width // len(MODES) - 36))
+        grid.bind("<Configure>", lambda e: [t[2].config(wraplength=max(110, e.width // 3 - 36))
                                             for t in self.mode_tiles.values()])
 
         c = T.card(p, tr("Состояние"))
@@ -567,6 +575,9 @@ class Dashboard:
             from paths import DATA_DIR
             return (tr("наведи на карту • экспедиция и опасные моды"),
                     tr("Сводка при наведении курсора  •  годится ли для экспедиции и опасные моды"))
+        if key == "bosses":
+            return (tr("наведи на фрагмент, ключ или линейный гем"),
+                    tr("Плашка при наведении: кто босс, где найти и что с него дороже всего"))
         rum = tr("слухи острова: да") if self.cfg.get("rumours", True) else tr("слухи острова: нет")
         return (tr("{k} — в окне рецептов • {rum}").format(k=scan, rum=rum),
                 tr("Клавиша цен: {k} в окне Runeshape Combinations  •  {rum}").format(k=scan, rum=rum))
@@ -1248,11 +1259,66 @@ class Dashboard:
         c = T.card(body, tr("Опасные карты"))
         ttk.Checkbutton(c, text=tr("Помечать опасные карты «⚠ ОПАСНО» (красная строка под сводкой)"),
                         variable=self.waystone_danger, command=self._save_overlay).pack(anchor="w")
-        ttk.Label(c, text=tr("Опасные моды: доп. урон монстров огнём / холодом / молнией / хаосом, пробитие "
-                             "сопротивлений, крит монстров, минус к максимальным сопротивлениям, меньше "
-                             "восстановления жизни и ES, проклятия (Elemental Weakness, Enfeeble, Temporal Chains), "
-                             "доп. снаряды, скорость монстров, урон монстров."),
-                  style="Muted.TLabel", wraplength=640, justify="left").pack(anchor="w", padx=(24, 0))
+        ttk.Label(c, text=tr("Что считать опасным для твоего билда — сними галочки с того, что не мешает:"),
+                  style="Muted.TLabel", wraplength=640, justify="left").pack(anchor="w", padx=(24, 0), pady=(8, 2))
+        import waystones as WS
+        grid = ttk.Frame(c, style="Card.TFrame")
+        grid.pack(anchor="w", padx=(24, 0))
+        off = set(self.cfg.get("danger_off", []))
+        self.danger_vars = {}
+
+        def dsave():
+            self.cfg["danger_off"] = [k for k, v in self.danger_vars.items() if not v.get()]
+            self.save()
+        for n, (key, label) in enumerate(WS.DANGER_KEYS):
+            v = tk.BooleanVar(value=key not in off)
+            self.danger_vars[key] = v
+            ttk.Checkbutton(grid, text=tr(label), variable=v, command=dsave).grid(
+                row=n // 2, column=n % 2, sticky="w", padx=(0, 18), pady=1)
+
+    # ================= Боссы =================
+    def _bosses(self, p):
+        body = self._mode_hero(p, "bosses")
+        self._steps(body, tr("Как это работает"), [
+            tr("Наведи курсор на фрагмент или ключ босса (Breachlord Sac, Kulemak's Invitation, фрагменты "
+               "Calamity…) или на линейный гем поддержки (Rakiata's Flow и другие)."),
+            tr("Под подсказкой игры появится плашка: какой это босс, где его найти и что с него дороже всего "
+               "по текущим ценам."),
+            tr("Шансов выпадения GGG не публикует — поэтому только список добычи и цены, без процентов."),
+        ])
+        self.boss_card = T.card(body, tr("Боссы и их добыча"))
+        self.boss_body = ttk.Frame(self.boss_card, style="Card.TFrame")
+        self.boss_body.pack(fill="x")
+        ttk.Label(body, text=tr("Список добычи — из открытого проекта Exiled Exchange 2 (MIT)."),
+                  style="Muted.TLabel").pack(anchor="w", padx=14, pady=(4, 0))
+        self._bosses_fill()
+
+    def _bosses_fill(self):
+        import bosses as BS
+        for w in self.boss_body.winfo_children():
+            w.destroy()
+        db = self.app.db
+        if not db:
+            ttk.Label(self.boss_body, text=tr("Цены ещё загружаются…"), style="Muted.TLabel").pack(anchor="w")
+            return
+        rows = []
+        for b in BS.load()["bosses"]:
+            items = [(n, v) for n, v in BS.priced(b, db) if v is not None]
+            if items:                                    # мелочь рядом с дорогим не показываем
+                items = [items[0]] + [t for t in items[1:] if t[1] >= min(items[0][1] * 0.03, 0.5)]
+            rows.append((items[0][1] if items else 0, b, items))
+        rows.sort(key=lambda r: -r[0])
+        for best, b, items in rows:
+            box = ttk.Frame(self.boss_body, style="Card.TFrame")
+            box.pack(fill="x", pady=(0, 10))
+            head = ttk.Frame(box, style="Card.TFrame")
+            head.pack(fill="x")
+            ttk.Label(head, text=b["name"], style="Card.TLabel", font=("Segoe UI Semibold", 11)).pack(side="left")
+            ttk.Label(head, text="  " + BS.where(b), style="Muted.TLabel").pack(side="left")
+            text = "   ".join(f"{n} — {db.fmt(v)}" for n, v in items[:6]) or tr("цен нет")
+            col = T.GOLD if best >= 20 else T.GREEN if best >= 2 else T.MUTED
+            tk.Label(box, text=text, bg=T.PANEL, fg=col, font=T.FONT, wraplength=660, justify="left",
+                     anchor="w").pack(fill="x", pady=(2, 0))
 
     def _save_scan(self, init=False):
         self.thr_lbl.config(text=f"{self.thr.get():.2f}")
@@ -1896,7 +1962,8 @@ class Dashboard:
         grow = ttk.Frame(c, style="Card.TFrame")
         grow.pack(fill="x", pady=(10, 0))
         ttk.Label(grow, text=tr("Язык клиента игры:"), style="Card.TLabel").pack(side="left", padx=(0, 8))
-        glangs = [("auto", tr("Авто (по настройкам игры)")), ("en", "English"), ("ru", "Русский")]
+        glangs = [("auto", tr("Авто (определит сама)"))] + \
+            [(k, v[0]) for k, v in gamelang.LANGS.items()]
         self.glang_var = tk.StringVar(value=dict(glangs).get(self.cfg.get("game_lang", "auto"), glangs[0][1]))
         gbox = ttk.Combobox(grow, textvariable=self.glang_var, values=[n for _, n in glangs], state="readonly",
                             width=26)
@@ -1906,10 +1973,14 @@ class Dashboard:
 
         def gshow():
             cur = gamelang.current()
-            gnote.config(text=tr("Сейчас: {l}. Предметы ритуала узнаются по картинкам на любом языке; текст "
-                                 "подсказок читается на языке клиента. Для русского нужно русское распознавание "
-                                 "текста Windows (ставится с русским языком в Windows).").format(
-                l="Русский" if cur == "ru" else "English"))
+            note = tr("Сейчас: {l}. Предметы ритуала узнаются по картинкам на любом языке; текст подсказок "
+                      "читается на языке клиента — для этого в Windows нужно распознавание текста этого языка "
+                      "(ставится вместе с языком: Параметры → Время и язык → Язык).").format(
+                l=gamelang.LANGS.get(cur, gamelang.LANGS["en"])[0])
+            if cur == "th":
+                note += " " + tr("Для тайского распознавания текста в Windows нет: читаются только английские "
+                                 "названия предметов.")
+            gnote.config(text=note)
 
         def gchanged(_e=None):
             self.cfg["game_lang"] = next(k for k, n in glangs if n == self.glang_var.get())

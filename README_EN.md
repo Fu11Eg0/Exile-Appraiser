@@ -24,6 +24,7 @@ The program **only looks at the screen**: it never presses keys for you, never r
   - [Tablets — rating on hover](#tablets)
   - [Expedition — Runeshape recipes and island rumours](#expedition)
   - [Waystones — summary and dangerous mods](#waystones)
+  - [Bosses — what drops and what it is worth](#bosses)
 - [The panel](#the-panel)
 - [Hotkeys](#hotkeys)
 - [Colours and thresholds](#colours-and-thresholds)
@@ -43,12 +44,12 @@ The program **only looks at the screen**: it never presses keys for you, never r
 
 New versions install themselves: the program checks GitHub at startup and every 6 hours, downloads the installer, verifies the author's signature and updates. Your settings are kept.
 
-> On-screen text (tablets, waystones, hover price) is read from the **English or Russian game client** — detected from the game settings or chosen in Service. Russian needs the Russian Windows text recognition (installed with the Russian Windows language). Expedition works with the English client only for now. Ritual item recognition by pictures works with any client language.
+> **Game client languages:** English, Russian, German, French, Spanish, Portuguese, Japanese, Korean, Traditional Chinese and Thai. The language is detected automatically — from the game log and settings — or chosen in Service. Windows needs text recognition for that language (installed with the language: Settings → Time & language → Language); Windows has none for Thai, so only English item names are read there. Expedition works with the English client only for now. Ritual item recognition by pictures works with any client language.
 
 ---
 
 ## Modes
-The panel has four modes on the left. Each has its own on/off switch, a short “how it works” and only its own settings. Turn off what you don't use — it then costs no time or resources.
+The panel has five modes on the left. Each has its own on/off switch, a short “how it works” and only its own settings. Turn off what you don't use — it then costs no time or resources.
 
 <p align="center"><img src="docs/panel_home_en.png" width="640" alt="Home page of the panel"></p>
 
@@ -111,7 +112,16 @@ While the cursor is over the grid, auto-scan waits: the game tooltip hides part 
 
 - **Summary:** tier and the main stats — monster effectiveness and rarity, item rarity, pack size.
 - **For Expedition** (Fubgun guide): “✓ for Expedition” or “★ FOR EXPEDITION” — 8 mods and monster effectiveness matter most, then monster rarity. The line appears only when the map suits.
-- **Dangerous maps:** a red “⚠ DANGEROUS” line with the reason. Dangerous are: monsters' extra fire / cold / lightning / chaos damage, resistance penetration, monster crits, reduced maximum resistances, less life and ES recovery, curses (Elemental Weakness, Enfeeble, Temporal Chains), extra projectiles, monster speed and damage.
+- **Dangerous maps:** a red “⚠ DANGEROUS” line with the reason. Tick what counts as dangerous for your build on the Waystones page. The list: monsters' extra fire / cold / lightning / chaos damage, resistance penetration, monster crits, reduced maximum resistances, less life and ES recovery, curses (Elemental Weakness, Enfeeble, Temporal Chains), extra projectiles, monster speed and damage.
+
+<a id="bosses"></a>
+### 👑 Bosses
+**What it does:** hover a boss fragment or key (Breachlord Sac, Kulemak's Invitation, Calamity fragments, Origin Core, reliquary keys…) or a lineage support gem (Rakiata's Flow, Uul-Netol's Embrace and others) and a plate appears under the game tooltip: which boss it is, where to find it and its most valuable drops at current prices.
+
+- Pinnacles: Arbiter of Ash, Arbiter of Divinity, Xesht, Kulemak, Olroth, Simulacrum, King in the Mists, Trialmaster.
+- Anomalies and vaults with lineage gems: Manoki (The Jade Isles), Zahmir / Zarokh, Varloch / Avelyne, Ytzara / Maztli, Atziri, Hall of Reverence.
+- The Bosses page lists every boss, most valuable first.
+- GGG does not publish drop chances, so only the drop list and prices are shown, no percentages.
 
 ---
 
@@ -121,7 +131,7 @@ Open it from the shortcut, by clicking the tray icon or with **F7**. The close b
 | Section | What's there |
 |---|---|
 | **Home** | Mode tiles with their status, indicators (game, price freshness, Ritual window, stacks, version), the last scan snapshot and quick actions |
-| **Ritual / Tablets / Expedition / Waystones** | The mode switch, “how it works” and that mode's settings only |
+| **Ritual / Tablets / Expedition / Waystones / Bosses** | The mode switch, “how it works” and that mode's settings only |
 | **Prices** | All poe.ninja prices: search, categories, sorting, weekly change. Double-click copies the name for a stash search |
 | **Hotkeys** | Change any combination; the program knows game and Windows shortcuts and warns about conflicts |
 | **Look** | Panel theme, price currency (chaos, exalted, divine), 11 palettes or your own colours, thresholds. Share a palette as a code or a file. Live animated preview |
@@ -133,6 +143,8 @@ Open it from the shortcut, by clicking the tray icon or with **F7**. The close b
 | **F6** | Show prices (Ritual, Expedition). Press again to hide |
 | **F7** | Open the panel |
 | **Esc** | Hide prices |
+
+**Exact check (optional).** On the Hotkeys page you can assign a key that makes the program press Ctrl+C in the game once: the game itself copies the full text of the item under the cursor, and the plate is built from it — no on-screen recognition. No key is assigned by default: the main mode works on hover, without pressing anything.
 
 Selecting the area, refreshing prices and quitting have no key by default — they are buttons in the panel, and you can assign a key on the Hotkeys page. Keys are bound to physical buttons and work with any keyboard layout.
 
@@ -156,9 +168,10 @@ Thresholds and colours are set on the Look page. A unique with several variants 
 - While the Path of Exile 2 window is not in front, the program **captures and reads nothing**.
 - The Ritual scan compares pictures only in occupied grid cells; the heavy extra pass is time-limited. Text is read only when an item tooltip is next to the cursor.
 - Animations run only while prices are on screen; idle load is close to zero.
+- The program reads the game log (logs/Client.txt): there is no Ritual in towns and hideouts, so it does not look for the Ritual window there. Auto language detection also uses the log.
 
 ## Safety
-- Screenshots only: no input automation, no memory reading, no touching game files.
+- Screenshots and reading the game log only: no input automation, no memory reading, no changing game files. The one exception is the exact check, if you assign it a key yourself: one press of yours — one Ctrl+C in the game.
 - Nothing is sent anywhere. A bug report is a zip on your desktop — you decide whom to give it to.
 - Updates install only if the author's signature checks out. More in [SECURITY.md](SECURITY.md).
 

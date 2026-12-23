@@ -253,7 +253,7 @@ def parse(lines):
         if inside and len(ll) >= 10:
             n_mods += 1
         if not tline and re.search(r"tab[l1i]et", L.lower()) and ttype.lower() in L.lower():
-            tline = re.sub(r"[^a-zа-яё]+", "", L.lower())     # с русскими буквами: «Breach Tablet претендента»
+            tline = re.sub(r"[\W\d_]+", "", L.lower())     # с буквами языка клиента: «Breach Tablet претендента»
     rarity = "rare" if n_mods >= 3 else ("magic" if n_mods >= 1 and tline and
                                          tline != letters(ttype) + "tablet" else None)
     return {"type": ttype, "mods": mods, "vals": {k: v for k, v in vals.items() if k in mods}, "rarity": rarity}

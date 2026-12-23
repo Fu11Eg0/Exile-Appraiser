@@ -105,7 +105,12 @@ def _waystones(d, c):  # вейстоун: огранённый камень-р�
     d.line([(56, 62), (80, 16), (104, 62)], fill=c, width=W - 3)
 
 
-DRAW = {"waystones": _waystones, "ritual": _ritual, "tablets": _tablets, "expedition": _expedition, "home": _home, "prices": _prices, "keys": _keys, "scan": _scan, "look": _look,
+def _bosses(d, c):  # корона босса
+    d.polygon([(24, 120), (24, 48), (56, 84), (80, 32), (104, 84), (136, 48), (136, 120)], outline=c, width=W)
+    d.line([(24, 138), (136, 138)], fill=c, width=W)
+
+
+DRAW = {"bosses": _bosses, "waystones": _waystones, "ritual": _ritual, "tablets": _tablets, "expedition": _expedition, "home": _home, "prices": _prices, "keys": _keys, "scan": _scan, "look": _look,
         "overlay": _overlay, "sound": _sound, "league": _league, "service": _service}
 
 

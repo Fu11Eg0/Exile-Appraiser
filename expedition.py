@@ -78,7 +78,7 @@ _engine_lang = None
 
 
 def _win_engine():
-    """Распознавание Windows на языке клиента игры (английский или русский — настройка «Язык клиента игры»)."""
+    """Распознавание Windows на языке клиента игры (настройка «Язык клиента игры»)."""
     global _engine, _engine_failed, _engine_lang
     import gamelang
     lang = gamelang.current()
@@ -92,13 +92,13 @@ def _win_engine():
     try:
         from winrt.windows.globalization import Language
         from winrt.windows.media.ocr import OcrEngine
-        tag = "ru-RU" if lang == "ru" else "en-US"
+        tag = gamelang.ocr_tag(lang)
         _engine = OcrEngine.try_create_from_language(Language(tag))
-        if _engine is None and lang == "ru":
-            _engine = OcrEngine.try_create_from_language(Language("ru"))
+        if _engine is None and lang != "en":
+            _engine = OcrEngine.try_create_from_language(Language(tag.split("-")[0]))
             if _engine is None:
-                log.warning("Русское распознавание текста Windows не установлено: Параметры → Время и язык → "
-                            "Язык → Русский → Языковые параметры → Распознавание текста")
+                log.warning("Распознавание текста Windows для языка %s не установлено: Параметры → Время и язык → "
+                            "Язык → добавить язык → Языковые параметры → Распознавание текста", tag)
         if _engine is None:
             _engine = OcrEngine.try_create_from_user_profile_languages()
     except Exception as e:
@@ -140,7 +140,7 @@ def win_ocr_lines(gray):
         if words:
             out.append({"text": line.text, "words": words})
     import gamelang
-    return gamelang.translate_lines(out)            # русский клиент: строки → английские
+    return gamelang.translate_lines(out)            # клиент не на английском: строки → английские
 
 
 def available():

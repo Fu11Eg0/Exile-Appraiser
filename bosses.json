@@ -1,0 +1,271 @@
+{
+ "source": "Exiled Exchange 2 (MIT) — github.com/Kvan7/Exiled-Exchange-2",
+ "bosses": [
+  {
+   "name": "Arbiter of Ash",
+   "where_ru": "пинакл: фрагменты Calamity / Crisis",
+   "where_en": "pinnacle: Calamity / Crisis fragments",
+   "entry": [
+    "Primary Calamity Fragment",
+    "Secondary Calamity Fragment",
+    "Tertiary Calamity Fragment",
+    "The Arbiter's Reliquary Key",
+    "Ancient Crisis Fragment",
+    "Weathered Crisis Fragment",
+    "Faded Crisis Fragment"
+   ],
+   "drops": [
+    "Arbiter's Ignition",
+    "The Arbiter's Reliquary Key",
+    "Prism of Belief",
+    "Sacred Flame",
+    "Ab Aeterno",
+    "Sine Aequo",
+    "Solus Ipse",
+    "Morior Invictus"
+   ]
+  },
+  {
+   "name": "Arbiter of Divinity",
+   "where_ru": "пинакл: Origin Core / Cradle / Spark",
+   "where_en": "pinnacle: Origin Core / Cradle / Spark",
+   "entry": [
+    "Origin Core",
+    "Origin Cradle",
+    "Origin Spark"
+   ],
+   "drops": [
+    "The Ordained",
+    "Decree of Acuity",
+    "Decree of Flight",
+    "Decree of Loyalty",
+    "Immaculate Adherence",
+    "Opportunity",
+    "Seraph's Heart",
+    "Her Declaration",
+    "Arbiter's Reach",
+    "Prototype Seventeen"
+   ]
+  },
+  {
+   "name": "Atziri, the Red Queen",
+   "where_ru": "хранилище Атзири в её храме, после победы над ней",
+   "where_en": "Atziri's Vault in her temple, after defeating her",
+   "entry": [
+    "Atziri's Impatience",
+    "Zerphi's Infamy"
+   ],
+   "drops": [
+    "Atziri's Impatience",
+    "Zerphi's Infamy"
+   ]
+  },
+  {
+   "name": "Hall of Reverence",
+   "where_ru": "хранилище линейных гемов в храме Атзири",
+   "where_en": "Lineage Gems Vault in Atziri's Temple",
+   "entry": [
+    "Guatelitzi's Ablation",
+    "Hayoxi's Fulmination"
+   ],
+   "drops": [
+    "Guatelitzi's Ablation",
+    "Hayoxi's Fulmination"
+   ]
+  },
+  {
+   "name": "Kulemak",
+   "where_ru": "Бездна: Kulemak's Invitation",
+   "where_en": "Abyss: Kulemak's Invitation",
+   "entry": [
+    "Kulemak's Invitation",
+    "Techrod's Revenge",
+    "Kulemak's Dominion",
+    "Kurgal's Leash"
+   ],
+   "drops": [
+    "Tecrod's Revenge",
+    "Undying Hate",
+    "Darkness Enthroned",
+    "The Unborn Lich",
+    "Techrod's Revenge",
+    "Kulemak's Dominion",
+    "Kurgal's Leash"
+   ]
+  },
+  {
+   "name": "Manoki, the Chosen",
+   "where_ru": "босс-аномалия на карте The Jade Isles",
+   "where_en": "Anomaly boss in The Jade Isles",
+   "entry": [
+    "Rakiata's Flow",
+    "Kaom's Madness",
+    "Tawhoa's Tending",
+    "Tasalio's Rhythm"
+   ],
+   "drops": [
+    "Rakiata's Flow",
+    "Kaom's Madness",
+    "Tawhoa's Tending",
+    "Tasalio's Rhythm"
+   ]
+  },
+  {
+   "name": "Olroth, Origin of the Fall",
+   "where_ru": "Экспедиция",
+   "where_en": "Expedition",
+   "entry": [
+    "Runic Splinter",
+    "Olroth's Reliquary Key",
+    "Uhtred's Augury",
+    "Uhtred's Exodus",
+    "Uhtred's Omen"
+   ],
+   "drops": [
+    "Uhtred's Augury",
+    "Uhtred's Exodus",
+    "Uhtred's Omen",
+    "Olroth's Reliquary Key",
+    "Olrovasara",
+    "Keeper of the Arc",
+    "Svalinn",
+    "Heroic Tragedy",
+    "Olroth's Resolve"
+   ]
+  },
+  {
+   "name": "Simulacrum",
+   "where_ru": "Делириум: Simulacrum",
+   "where_en": "Delirium: Simulacrum",
+   "entry": [
+    "Simulacrum",
+    "Simulacrum Splinter",
+    "Tangmazu's Reliquary Key"
+   ],
+   "drops": [
+    "Tangmazu's Reliquary Key",
+    "Megalomaniac",
+    "Strugglescream",
+    "Melting Maelstrom",
+    "Collapsing Horizon",
+    "Perfidy",
+    "Assailum",
+    "Raven's Reflection"
+   ]
+  },
+  {
+   "name": "The King in the Mists",
+   "where_ru": "Ритуал: An Audience with the King",
+   "where_en": "Ritual: An Audience with the King",
+   "entry": [
+    "An Audience with the King",
+    "Ritualistic Reliquary Key"
+   ],
+   "drops": [
+    "Ritualistic Reliquary Key",
+    "Pragmatism",
+    "The Burden of Shadows",
+    "Ingenuity",
+    "From Nothing",
+    "Beetlebite"
+   ]
+  },
+  {
+   "name": "The Trialmaster",
+   "where_ru": "Испытание хаоса (Ultimatum): Fates",
+   "where_en": "Trial of Chaos (Ultimatum): Fates",
+   "entry": [
+    "Deadly Fate",
+    "Victorious Fate",
+    "Cowardly Fate",
+    "The Trialmaster's Reliquary Key"
+   ],
+   "drops": [
+    "Ixchel's Torment",
+    "The Trialmaster's Reliquary Key",
+    "The Adorned",
+    "Hateforge",
+    "Mahuxotl's Machination",
+    "Zerphi's Genesis",
+    "Glimpse of Chaos"
+   ]
+  },
+  {
+   "name": "Varloch / Avelyne",
+   "where_ru": "боссы-аномалии на карте Derelict Mansion",
+   "where_en": "Anomaly bosses in Derelict Mansion",
+   "entry": [
+    "Einhar's Beastrite",
+    "Rigwald's Ferocity",
+    "Ailith's Chimes"
+   ],
+   "drops": [
+    "Einhar's Beastrite",
+    "Rigwald's Ferocity",
+    "Ailith's Chimes"
+   ]
+  },
+  {
+   "name": "Xesht, We That Are One",
+   "where_ru": "Разлом: Breachlord Sac",
+   "where_en": "Breach: Breachlord Sac",
+   "entry": [
+    "Breachlord Sac",
+    "Xesht's Reliquary Key",
+    "Xoph's Pyre",
+    "Tul's Stillness",
+    "Esh's Radiance",
+    "Uul-Netol's Embrace"
+   ],
+   "drops": [
+    "Xoph's Pyre",
+    "Tul's Stillness",
+    "Esh's Radiance",
+    "Uul-Netol's Embrace",
+    "Xesht's Reliquary Key",
+    "Beyond Reach",
+    "Xoph's Blood",
+    "The Pandemonius",
+    "Choir of the Storm",
+    "Hand of Wisdom and Action",
+    "Skin of the Loyal",
+    "Controlled Metamorphosis"
+   ]
+  },
+  {
+   "name": "Ytzara / Maztli",
+   "where_ru": "Sealed Vault (Idol of Estazunti)",
+   "where_en": "Sealed Vault (Idol of Estazunti)",
+   "entry": [
+    "Idol of Estazunti",
+    "Atziri's Allure",
+    "Atalui's Bloodletting",
+    "Paquate's Pact",
+    "Xibaqua's Rending"
+   ],
+   "drops": [
+    "Atziri's Allure",
+    "Atalui's Bloodletting",
+    "Paquate's Pact",
+    "Xibaqua's Rending"
+   ]
+  },
+  {
+   "name": "Zahmir / Zarokh",
+   "where_ru": "аномалия Zahmir (Sacred Reservoir) и Zarokh, the Temporal",
+   "where_en": "Anomaly boss Zahmir (Sacred Reservoir) and Zarokh, the Temporal",
+   "entry": [
+    "Zarokh's Refrain",
+    "Garukhan's Resolve",
+    "Varashta's Blessing",
+    "Khatal's Rejuvenation"
+   ],
+   "drops": [
+    "Zarokh's Refrain",
+    "Garukhan's Resolve",
+    "Varashta's Blessing",
+    "Khatal's Rejuvenation"
+   ]
+  }
+ ]
+}

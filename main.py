@@ -45,6 +45,7 @@ DEFAULT_HOTKEYS = {
     "settings": hk([], 0x76, "F7"),
     "quit":     None,
     "debug":    None,
+    "copy":     None,            # точная проверка через Ctrl+C (по желанию; по умолчанию не назначена)
 }
 # Старые клавиши по умолчанию (до 1.5.1): кто их не менял — переезжает на новые
 OLD_DEFAULT_HOTKEYS = {
@@ -114,7 +115,9 @@ DEFAULT_CONFIG = {
     "auto_check_updates": True,
     "guide_done": False,         # гайд для новичков уже показан
     "language": "auto",          # auto (по языку Windows) / ru / en
-    "game_lang": "auto",         # язык клиента игры (подсказки): auto (по настройкам игры) / en / ru
+    "game_lang": "auto",         # язык клиента игры (подсказки): auto (журнал и настройки игры) / код языка
+    "bosses": True,              # фрагмент / ключ / линейный гем под курсором → что падает с босса и почём
+    "danger_off": [],            # опасные моды карт, которые игрок не считает опасными (ключи waystones.DANGER_KEYS)
     "exchange_types": ["Ritual", "Currency", "Essences", "SoulCores", "Runes",
                        "Abyss", "Fragments", "UncutGems", "Idols", "Breach",
                        "Delirium", "Expedition", "LineageSupportGems", "Verisium", "Forgemarks"],
@@ -200,6 +203,14 @@ def already_running() -> bool:
         return False
 
 
+
+def _in_town():
+    try:
+        import gamelog
+        return gamelog.in_town()
+    except Exception:
+        return False
+
 class App:
     def __init__(self):
         if sys.platform == "win32":
@@ -232,6 +243,16 @@ class App:
             gamelang.set_lang(self.cfg.get("game_lang", "auto"))   # язык подсказок игры (для чтения текста)
         except Exception:
             log.exception("Язык клиента игры")
+        try:
+            import gamelog
+
+            def _log_lang(code):                   # журнал игры узнал язык клиента — для «Авто»
+                import gamelang
+                if self.cfg.get("game_lang", "auto") == "auto" and code != gamelang.current():
+                    gamelang.set_lang("auto", hint=code)
+            gamelog.start(_log_lang)
+        except Exception:
+            log.exception("Журнал игры")
         self.root = tk.Tk()
         self.root.withdraw()
         theme.set_theme(self.cfg.get("ui_theme", "dark"))
@@ -545,6 +566,10 @@ class App:
                         self._manual_scan()
                 elif kind == "manual_ritual":
                     self._manual_scan()
+                elif kind == "copy":
+                    if not getattr(self, "_copy_busy", False):
+                        self._copy_busy = True
+                        threading.Thread(target=self._copy_check, daemon=True).start()
                 elif kind == "exp_results":
                     if not self.shown_hits:
                         try:
@@ -1151,7 +1176,8 @@ class App:
             time.sleep(0.1)
             try:
                 tab_on, way_on = self.cfg.get("tablets", True), self.cfg.get("waystones", True)
-                if (not (tab_on or way_on) or sys.platform != "win32"
+                boss_on = self.cfg.get("bosses", True)
+                if (not (tab_on or way_on or boss_on) or sys.platform != "win32"
                         or self.shown_hits or getattr(self, "exp_shown", False) or not self.db):
                     continue
                 if not ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
@@ -1228,9 +1254,22 @@ class App:
                             if lvl:
                                 lines.append(("jackpot" if lvl == 2 else "good", et, False, "exp"))
                         if self.cfg.get("waystone_danger", True):
-                            bad, dt = WS.danger_check(info)     # доп. урон стихией — опасная карта
+                            bad, dt = WS.danger_check(info, self.cfg.get("danger_off", []))   # опасная карта (свой список)
                             if bad:
                                 lines.append(("trash", dt, False, "danger"))
+                if not lines and boss_on and not r:
+                    import bosses as BS                    # фрагмент / ключ / линейный гем → что падает с босса
+                    import cv2
+                    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+                    if sc != 1:
+                        g = cv2.resize(g, None, fx=sc, fy=sc, interpolation=cv2.INTER_CUBIC)
+                    rb = BS.read_lines(ocr_once(np.ascontiguousarray(g)))
+                    if rb:
+                        boss, box = rb
+                        bx0, by0, bx1, by1 = (int(v / sc) for v in box)
+                        for tier, text in BS.label(boss, self.db, self.db.fmt):
+                            lines.append((tier, text, False, "boss"))
+                        log.info("[босс] %s", " | ".join(t for _, t, _, _ in lines))
                 if not lines:
                     if shown_at:
                         self.q.put(("tab_hide",))
@@ -1249,6 +1288,102 @@ class App:
                 log.exception("Таблички")
                 sct = None
                 time.sleep(1)
+
+    def _copy_check(self):
+        """Клавиша «точная проверка»: Ctrl+C в игре → полный текст предмета → та же плашка, что при наведении."""
+        try:
+            self._copy_check_inner()
+        except Exception:
+            log.exception("Точная проверка")
+        finally:
+            self._copy_busy = False
+
+    def _copy_check_inner(self):
+        import ctypes
+        import clipcheck as CC
+        if sys.platform != "win32" or not game_front() or not self.db:
+            return
+        text = CC.copy_item()
+        if not text:
+            log.info("[Ctrl+C] игра ничего не скопировала (курсор не на предмете?)")
+            return
+        lines = self._copy_lines(CC.item_lines(text))
+        log.info("[Ctrl+C] %s", " | ".join(t for _, t, _, _ in lines))
+        self._copy_show(lines)
+
+    def _copy_lines(self, texts):
+        """Строки текста предмета (уже на английском) → строки плашки [(tier, текст, серый, имя)]."""
+        import clipcheck as CC
+        lines = []
+        import tablets as T
+        import waystones as WS
+        import bosses as BS
+        info = T.parse(texts)
+        if info:
+            ev = T.evaluate(info, self.db)
+            lines.append((ev["tier"], T.label(info, ev, self.db.fmt), False, info["type"]))
+        if not lines:
+            winfo = WS.parse(texts)
+            if winfo:
+                lines.append(("mid", WS.label(winfo, None, self.db.fmt), True, "waystone"))
+                lvl, et = WS.expedition_check(winfo)
+                if lvl and self.cfg.get("waystone_exp", True):
+                    lines.append(("jackpot" if lvl == 2 else "good", et, False, "exp"))
+                bad, dt = WS.danger_check(winfo, self.cfg.get("danger_off", []))
+                if bad and self.cfg.get("waystone_danger", True):
+                    lines.append(("trash", dt, False, "danger"))
+        names = CC.name_lines(texts)
+        if not lines:
+            import hoverprice as HP
+            idx = getattr(self, "_copy_index", None)
+            if idx is None or idx[1] is not self.db or idx[2] != self.db.timestamp:
+                idx = (HP.NameIndex(self.db.entries), self.db, self.db.timestamp)
+                self._copy_index = idx
+            e = next((idx[0].match(n) for n in names if idx[0].match(n)), None)
+            if e:
+                n = CC.stack_size(texts) or 1
+                val = e["value"] * n
+                t_ = self.cfg.get("tiers", DEFAULT_CONFIG["tiers"])
+                c = self.db.to_chaos(val)
+                tier = ("jackpot" if val >= t_["jackpot_div"] else "good" if c >= t_["good_chaos"]
+                        else "mid" if c >= t_["mid_chaos"] else "trash")
+                t = f"{e['name']} — {self.db.fmt(e['value'])}" + (f"  ×{n} = {self.db.fmt(val)}" if n > 1 else "")
+                lines.append((tier, t, False, e["name"]))
+        if self.cfg.get("bosses", True):
+            b = next((BS.match_name(n) for n in names if BS.match_name(n)), None)
+            if b:
+                lines += [(tier, t, False, "boss") for tier, t in BS.label(b, self.db, self.db.fmt)]
+        if not lines:
+            log.info("[Ctrl+C] %s — цены нет", names[0] if names else "?")
+            lines.append(("trash", tr("{n}: цены нет").format(n=names[0] if names else "?"), True, "none"))
+        return lines
+
+    def _copy_show(self, lines):
+        import ctypes
+
+        class PT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+        pt = PT()
+        ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+        import mss
+        with mss.mss() as sct:
+            mon = next((m for m in sct.monitors[1:] if m["left"] <= pt.x < m["left"] + m["width"]
+                        and m["top"] <= pt.y < m["top"] + m["height"]), sct.monitors[1])
+        sc = mon["height"] / 1080
+        cx, cy = pt.x, min(pt.y + 60 * sc, mon["top"] + mon["height"] - (40 + 42 * len(lines)) * sc)
+        region = [int(cx - 260 * sc), int(cy - 20 * sc), int(520 * sc), int((40 + 42 * (len(lines) - 1)) * sc)]
+        res = [{"x": 260 * sc, "y": (20 + 42 * k) * sc, "w": 1, "h": 1, "score": 1.0, "badge": True,
+                "name": name, "value": 0.0, "tier": tier, "text": t, "trend": None, "lowconf": False,
+                "defer": False, "mythic": False, "center": True, "silver": silver}
+               for k, (tier, t, silver, name) in enumerate(lines)]
+        self.q.put(("tab_show", region, res))
+        start, t0 = (pt.x, pt.y), time.time()        # убираем, когда курсор ушёл или через 8 секунд
+        while time.time() - t0 < 8:
+            time.sleep(0.1)
+            ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+            if abs(pt.x - start[0]) > 60 or abs(pt.y - start[1]) > 60:
+                break
+        self.q.put(("tab_hide",))
 
     def _exp_apply_scroll(self):
         if not getattr(self, "exp_shown", False) or self.shown_hits:
@@ -1496,6 +1631,9 @@ class App:
                 prev = None
                 continue
             if not game_front():                       # игра свёрнута / другое окно — ничего не снимаем
+                prev = None
+                continue
+            if not self.overlay.visible and _in_town():   # город / убежище (по журналу игры) — ритуала там нет
                 prev = None
                 continue
             mode = self.cfg.get("auto_mode", "after_hotkey")

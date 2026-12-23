@@ -1,5 +1,7 @@
 Exile Appraiser uses data from Exiled Exchange 2 (https://github.com/Kvan7/Exiled-Exchange-2):
-lang_ru.json is built from its renderer/public/data (item names, stat texts, client strings).
+lang_*.json (game client translations) and bosses.json (boss drop lists) are built from its
+renderer/public/data (item names, stat texts, client strings, item-drop.db.json).
+Reading the game log (gamelog.py) and the optional Ctrl+C item check (clipcheck.py) follow its approach.
 
 MIT License
 
