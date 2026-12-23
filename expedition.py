@@ -74,9 +74,16 @@ _engine = None
 _engine_failed = False
 
 
+_engine_lang = None
+
+
 def _win_engine():
-    """Распознавание Windows. Награды написаны по-английски — сначала пробуем английский движок."""
-    global _engine, _engine_failed
+    """Распознавание Windows на языке клиента игры (английский или русский — настройка «Язык клиента игры»)."""
+    global _engine, _engine_failed, _engine_lang
+    import gamelang
+    lang = gamelang.current()
+    if _engine_lang != lang:                       # язык сменили — движок создаём заново
+        _engine, _engine_failed, _engine_lang = None, False, lang
     if _engine is not None or _engine_failed:
         return _engine
     if sys.platform != "win32":
@@ -85,8 +92,15 @@ def _win_engine():
     try:
         from winrt.windows.globalization import Language
         from winrt.windows.media.ocr import OcrEngine
-        _engine = OcrEngine.try_create_from_language(Language("en-US")) \
-            or OcrEngine.try_create_from_user_profile_languages()
+        tag = "ru-RU" if lang == "ru" else "en-US"
+        _engine = OcrEngine.try_create_from_language(Language(tag))
+        if _engine is None and lang == "ru":
+            _engine = OcrEngine.try_create_from_language(Language("ru"))
+            if _engine is None:
+                log.warning("Русское распознавание текста Windows не установлено: Параметры → Время и язык → "
+                            "Язык → Русский → Языковые параметры → Распознавание текста")
+        if _engine is None:
+            _engine = OcrEngine.try_create_from_user_profile_languages()
     except Exception as e:
         log.info("Распознавание текста Windows недоступно (%s)", e)
         _engine = None
@@ -125,7 +139,8 @@ def win_ocr_lines(gray):
             words.append({"text": wd.text, "x": r.x, "y": r.y, "w": r.width, "h": r.height})
         if words:
             out.append({"text": line.text, "words": words})
-    return out
+    import gamelang
+    return gamelang.translate_lines(out)            # русский клиент: строки → английские
 
 
 def available():

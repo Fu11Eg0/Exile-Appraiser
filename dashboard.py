@@ -1891,6 +1891,34 @@ class Dashboard:
             self.lang_btn.pack(side="left", padx=8)
         box.bind("<<ComboboxSelected>>", changed)
 
+        # язык самой игры — на нём читаются подсказки (таблички, вейстоуны, цена по наведению, экспедиция)
+        import gamelang
+        grow = ttk.Frame(c, style="Card.TFrame")
+        grow.pack(fill="x", pady=(10, 0))
+        ttk.Label(grow, text=tr("Язык клиента игры:"), style="Card.TLabel").pack(side="left", padx=(0, 8))
+        glangs = [("auto", tr("Авто (по настройкам игры)")), ("en", "English"), ("ru", "Русский")]
+        self.glang_var = tk.StringVar(value=dict(glangs).get(self.cfg.get("game_lang", "auto"), glangs[0][1]))
+        gbox = ttk.Combobox(grow, textvariable=self.glang_var, values=[n for _, n in glangs], state="readonly",
+                            width=26)
+        gbox.pack(side="left")
+        gnote = ttk.Label(c, text="", style="Muted.TLabel", wraplength=560, justify="left")
+        gnote.pack(anchor="w", pady=(4, 0))
+
+        def gshow():
+            cur = gamelang.current()
+            gnote.config(text=tr("Сейчас: {l}. Предметы ритуала узнаются по картинкам на любом языке; текст "
+                                 "подсказок читается на языке клиента. Для русского нужно русское распознавание "
+                                 "текста Windows (ставится с русским языком в Windows).").format(
+                l="Русский" if cur == "ru" else "English"))
+
+        def gchanged(_e=None):
+            self.cfg["game_lang"] = next(k for k, n in glangs if n == self.glang_var.get())
+            self.save()
+            gamelang.set_lang(self.cfg["game_lang"])
+            gshow()
+        gbox.bind("<<ComboboxSelected>>", gchanged)
+        gshow()
+
         self.autostart = tk.BooleanVar(value=STARTUP_LNK.exists())
         ttk.Checkbutton(c, text=tr("Запускать вместе с Windows (тихо, в трей)"), variable=self.autostart,
                         command=self._toggle_autostart).pack(anchor="w", pady=(4, 0))

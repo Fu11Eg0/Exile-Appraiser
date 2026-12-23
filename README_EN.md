@@ -43,7 +43,7 @@ The program **only looks at the screen**: it never presses keys for you, never r
 
 New versions install themselves: the program checks GitHub at startup and every 6 hours, downloads the installer, verifies the author's signature and updates. Your settings are kept.
 
-> On-screen text (tablets, waystones, Expedition, hover price) is read from the **English game client**. Ritual item recognition by pictures works with any client language.
+> On-screen text (tablets, waystones, hover price) is read from the **English or Russian game client** — detected from the game settings or chosen in Service. Russian needs the Russian Windows text recognition (installed with the Russian Windows language). Expedition works with the English client only for now. Ritual item recognition by pictures works with any client language.
 
 ---
 
@@ -169,4 +169,4 @@ Thresholds and colours are set on the Look page. A unique with several variants 
 
 ---
 
-<sub>MIT licence © 2026 **Fu11Eg0**. An unofficial fan-made tool, not affiliated with Grinding Gear Games.</sub>
+<sub>MIT licence © 2026 **Fu11Eg0**. Russian item names and stat texts come from [Exiled Exchange 2](https://github.com/Kvan7/Exiled-Exchange-2) data (MIT, see [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)). An unofficial fan-made tool, not affiliated with Grinding Gear Games.</sub>

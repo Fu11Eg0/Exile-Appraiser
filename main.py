@@ -114,6 +114,7 @@ DEFAULT_CONFIG = {
     "auto_check_updates": True,
     "guide_done": False,         # гайд для новичков уже показан
     "language": "auto",          # auto (по языку Windows) / ru / en
+    "game_lang": "auto",         # язык клиента игры (подсказки): auto (по настройкам игры) / en / ru
     "exchange_types": ["Ritual", "Currency", "Essences", "SoulCores", "Runes",
                        "Abyss", "Fragments", "UncutGems", "Idols", "Breach",
                        "Delirium", "Expedition", "LineageSupportGems", "Verisium", "Forgemarks"],
@@ -226,6 +227,11 @@ class App:
         self.cfg = load_config()
         import i18n
         i18n.set_language(self.cfg.get("language", "auto"))   # до импорта окон с подписями
+        try:
+            import gamelang
+            gamelang.set_lang(self.cfg.get("game_lang", "auto"))   # язык подсказок игры (для чтения текста)
+        except Exception:
+            log.exception("Язык клиента игры")
         self.root = tk.Tk()
         self.root.withdraw()
         theme.set_theme(self.cfg.get("ui_theme", "dark"))
