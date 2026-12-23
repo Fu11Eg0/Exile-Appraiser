@@ -24,6 +24,8 @@ BOSSES = {
     "Delirium - Simu": ("Simulacrum", "Делириум: Simulacrum", "Delirium: Simulacrum"),
     "Arbiter of Divinity": ("Arbiter of Divinity", "пинакл: Origin Core / Cradle / Spark",
                             "pinnacle: Origin Core / Cradle / Spark"),
+    "Trials - Zarokh": ("Zarokh, the Temporal", "Испытание Сехем: Djinn Barya → реликвии → ключи Zarokh",
+                        "Trial of the Sekhemas: Djinn Barya → relics → Zarokh's keys"),
     "Hall of Reverence Lineage Gems": ("Hall of Reverence", "хранилище линейных гемов в храме Атзири",
                                        "Lineage Gems Vault in Atziri's Temple"),
     "Atziri Lineage Gems": ("Atziri, the Red Queen", "хранилище Атзири в её храме, после победы над ней",
@@ -42,6 +44,19 @@ BOSSES = {
 }
 
 
+# Дополнения, которых нет в данных EE2 (линейные гемы новых версий). Источник — poe2db.tw («Dropped by»)
+# и сводная таблица дропа линейных гемов 0.5 (aoeah.com). Только подтверждённое.
+EXTRA = {
+    "Atziri, the Red Queen": ["Atziri's Communion"],
+    "Xesht, We That Are One": ["Esh's Prowess", "Tul's Avalanche"],
+    "Zarokh, the Temporal": ["Zarokh's Refrain", "Zarokh's Revolt"],
+    "Ytzara / Maztli": ["Tacati's Ire"],
+}
+NEW = [{"name": "Medved, the Fallen Seer", "where_ru": "босс Medved (место уточняется)",
+        "where_en": "boss Medved (location to be confirmed)", "entry": ["Vorana's Siege"],
+        "drops": ["Vorana's Siege"]}]
+
+
 def name(ref):
     """«UNIQUE::Prism of Belief // Diamond» → «Prism of Belief»."""
     return ref.split("::", 1)[-1].split(" // ")[0].strip()
@@ -51,6 +66,22 @@ def main():
     db = json.loads((SRC / "item-drop.db.json").read_text("utf-8"))
     groups = {}
     for cat in db:
+        if cat.get("name") == "Trials":                 # Испытание Сехем: Djinn Barya → реликвии → Zarokh
+            gr = groups.setdefault("Trials - Zarokh", {"entry": [], "drops": []})
+            for v in cat["values"]:
+                entry = [name(q) for q in v.get("query", [])]
+                drops = [name(i) for i in v.get("items", [])]
+                if entry and entry[0] in ("Inscribed Ultimatum",):
+                    continue                            # это вход к Trialmaster, не к Zarokh
+                gr["entry"] += entry
+                for d in drops:
+                    if "Relic" in d or d == "Djinn Barya":
+                        gr["entry"].append(d)
+                    else:
+                        gr["drops"].append(d)
+                        if "Reliquary Key" in d:
+                            gr["entry"].append(d)
+            continue
         if cat.get("name") not in ("Fragments", "Lineage gem groups", "Reliquary Keys"):
             continue
         for v in cat["values"]:
@@ -88,7 +119,15 @@ def main():
             for n in gr[k]:
                 if n not in m[k]:
                     m[k].append(n)
-    out = {"source": "Exiled Exchange 2 (MIT) — github.com/Kvan7/Exiled-Exchange-2",
+    for boss, gems in EXTRA.items():
+        m = merged[boss]
+        for g in gems:
+            for k in ("entry", "drops"):
+                if g not in m[k]:
+                    m[k].append(g)
+    for b in NEW:
+        merged.setdefault(b["name"], b)
+    out = {"source": "Exiled Exchange 2 (MIT) — github.com/Kvan7/Exiled-Exchange-2; дополнения — poe2db.tw",
            "bosses": sorted(merged.values(), key=lambda b: b["name"])}
     OUT.write_text(json.dumps(out, ensure_ascii=False, indent=1), "utf-8")
     print(f"{OUT.name}: боссов {len(out['bosses'])}")

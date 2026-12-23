@@ -1303,7 +1303,7 @@ class Dashboard:
             return
         rows = []
         for b in BS.load()["bosses"]:
-            items = [(n, v) for n, v in BS.priced(b, db) if v is not None]
+            items = [(n, v, ok) for n, v, ok in BS.priced(b, db) if v is not None]
             if items:                                    # мелочь рядом с дорогим не показываем
                 items = [items[0]] + [t for t in items[1:] if t[1] >= min(items[0][1] * 0.03, 0.5)]
             rows.append((items[0][1] if items else 0, b, items))
@@ -1315,7 +1315,7 @@ class Dashboard:
             head.pack(fill="x")
             ttk.Label(head, text=b["name"], style="Card.TLabel", font=("Segoe UI Semibold", 11)).pack(side="left")
             ttk.Label(head, text="  " + BS.where(b), style="Muted.TLabel").pack(side="left")
-            text = "   ".join(f"{n} — {db.fmt(v)}" for n, v in items[:6]) or tr("цен нет")
+            text = "   ".join(f"{n} — {db.fmt(v)}" + ("" if ok else "?") for n, v, ok in items[:6]) or tr("цен нет")
             col = T.GOLD if best >= 20 else T.GREEN if best >= 2 else T.MUTED
             tk.Label(box, text=text, bg=T.PANEL, fg=col, font=T.FONT, wraplength=660, justify="left",
                      anchor="w").pack(fill="x", pady=(2, 0))

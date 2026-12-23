@@ -1,5 +1,5 @@
 {
- "source": "Exiled Exchange 2 (MIT) — github.com/Kvan7/Exiled-Exchange-2",
+ "source": "Exiled Exchange 2 (MIT) — github.com/Kvan7/Exiled-Exchange-2; дополнения — poe2db.tw",
  "bosses": [
   {
    "name": "Arbiter of Ash",
@@ -53,11 +53,13 @@
    "where_en": "Atziri's Vault in her temple, after defeating her",
    "entry": [
     "Atziri's Impatience",
-    "Zerphi's Infamy"
+    "Zerphi's Infamy",
+    "Atziri's Communion"
    ],
    "drops": [
     "Atziri's Impatience",
-    "Zerphi's Infamy"
+    "Zerphi's Infamy",
+    "Atziri's Communion"
    ]
   },
   {
@@ -108,6 +110,17 @@
     "Kaom's Madness",
     "Tawhoa's Tending",
     "Tasalio's Rhythm"
+   ]
+  },
+  {
+   "name": "Medved, the Fallen Seer",
+   "where_ru": "босс Medved (место уточняется)",
+   "where_en": "boss Medved (location to be confirmed)",
+   "entry": [
+    "Vorana's Siege"
+   ],
+   "drops": [
+    "Vorana's Siege"
    ]
   },
   {
@@ -215,7 +228,9 @@
     "Xoph's Pyre",
     "Tul's Stillness",
     "Esh's Radiance",
-    "Uul-Netol's Embrace"
+    "Uul-Netol's Embrace",
+    "Esh's Prowess",
+    "Tul's Avalanche"
    ],
    "drops": [
     "Xoph's Pyre",
@@ -229,7 +244,9 @@
     "Choir of the Storm",
     "Hand of Wisdom and Action",
     "Skin of the Loyal",
-    "Controlled Metamorphosis"
+    "Controlled Metamorphosis",
+    "Esh's Prowess",
+    "Tul's Avalanche"
    ]
   },
   {
@@ -241,13 +258,15 @@
     "Atziri's Allure",
     "Atalui's Bloodletting",
     "Paquate's Pact",
-    "Xibaqua's Rending"
+    "Xibaqua's Rending",
+    "Tacati's Ire"
    ],
    "drops": [
     "Atziri's Allure",
     "Atalui's Bloodletting",
     "Paquate's Pact",
-    "Xibaqua's Rending"
+    "Xibaqua's Rending",
+    "Tacati's Ire"
    ]
   },
   {
@@ -265,6 +284,41 @@
     "Garukhan's Resolve",
     "Varashta's Blessing",
     "Khatal's Rejuvenation"
+   ]
+  },
+  {
+   "name": "Zarokh, the Temporal",
+   "where_ru": "Испытание Сехем: Djinn Barya → реликвии → ключи Zarokh",
+   "where_en": "Trial of the Sekhemas: Djinn Barya → relics → Zarokh's keys",
+   "entry": [
+    "Djinn Barya",
+    "The Last Flame",
+    "Zarokh's Reliquary Key: Temporalis",
+    "The Changing Seasons",
+    "Zarokh's Reliquary Key: Sandstorm Visage",
+    "The Desperate Alliance",
+    "Zarokh's Reliquary Key: Against the Darkness",
+    "The Burden of Leadership",
+    "Zarokh's Reliquary Key: Sekhema's Resolve",
+    "Zarokh's Refrain",
+    "Zarokh's Revolt"
+   ],
+   "drops": [
+    "The Last Flame",
+    "The Changing Seasons",
+    "The Desperate Alliance",
+    "The Peacemaker's Draught",
+    "The Burden of Leadership",
+    "Temporalis",
+    "Zarokh's Reliquary Key: Temporalis",
+    "Sandstorm Visage",
+    "Zarokh's Reliquary Key: Sandstorm Visage",
+    "Against the Darkness",
+    "Zarokh's Reliquary Key: Against the Darkness",
+    "Sekhema's Resolve",
+    "Zarokh's Reliquary Key: Sekhema's Resolve",
+    "Zarokh's Refrain",
+    "Zarokh's Revolt"
    ]
   }
  ]

@@ -45,7 +45,8 @@ def where(b):
 
 
 def priced(b, db):
-    """Добыча босса с ценами, дорогое сверху: [(название, цена в div или None)]."""
+    """Добыча босса с ценами, дорогое сверху: [(название, цена в div или None, цена надёжна)].
+    Цена ненадёжна, если на poe.ninja мало лотов (меньше 20) — у таких рядом ставим «?»."""
     by = getattr(db, "_by_letters", None)
     if by is None or getattr(db, "_by_letters_ts", None) != db.timestamp:
         by = {}
@@ -65,9 +66,14 @@ def priced(b, db):
                              for m in b.get("drops", []) if letters(m) in by):
             continue                                   # опечатка в данных («Techrod» / «Tecrod») — дубль
         seen.add(key)
-        out.append((n, e["value"] if e else None))
-    out.sort(key=lambda t: -(t[1] or -1))
+        sure = not e or e.get("listings") is None or e["listings"] >= 20
+        out.append((n, e["value"] if e else None, sure))
+    out.sort(key=lambda t: (t[1] is not None and t[2], t[1] or -1), reverse=True)   # сомнительные цены — ниже
     return out
+
+
+def fmt_item(n, v, sure, fmt):
+    return f"{n} {fmt(v)}" + ("" if sure else "?")
 
 
 def match_name(text):
@@ -103,12 +109,20 @@ def read_lines(lines):
 def label(b, db, fmt, top=3):
     """Плашка: [(tier, текст)] — кто это и что там дороже всего."""
     from i18n import tr
-    items = [(n, v) for n, v in priced(b, db) if v is not None]
+    items = [(n, v, ok) for n, v, ok in priced(b, db) if v is not None]
     head = f"{b['name']} · {where(b)}"
     if not items:
         return [("mid", head)]
     best = items[0][1]
     items = [items[0]] + [t for t in items[1:] if t[1] >= min(best * 0.05, 0.5)]     # мелочь рядом с дорогим не нужна
+    if not items[0][2]:
+        best = max((t[1] for t in items if t[2]), default=best)
     tier = "jackpot" if best >= 20 else "good" if best >= 2 else "mid"
-    parts = " · ".join(f"{n} {fmt(v)}" for n, v in items[:top])
+    shown = []                                     # плашка не шире ~75 знаков, но хотя бы одна вещь
+    for n, v, ok in items[:top]:
+        t = fmt_item(n, v, ok, fmt)
+        if shown and len(" · ".join(shown + [t])) > 75:
+            break
+        shown.append(t)
+    parts = " · ".join(shown)
     return [("mid", head), (tier, tr("дороже всего: {p}").format(p=parts))]
