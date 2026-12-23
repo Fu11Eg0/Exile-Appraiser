@@ -279,6 +279,7 @@ class App:
                 self.root.after(700, self.open_guide)
         if self.cfg.get("auto_check_updates") and self.cfg.get("update_repo"):
             self.root.after(5000, self.check_updates)
+            threading.Thread(target=self._update_loop, daemon=True).start()
         threading.Thread(target=self._init_prices, daemon=True).start()
         threading.Thread(target=self._price_loop, daemon=True).start()
         threading.Thread(target=self._watch_loop, daemon=True).start()
@@ -334,6 +335,13 @@ class App:
                 log.warning("Проверка обновлений: %s", e)
                 self.q.put(("update", None, str(e) if manual else None, manual))
         threading.Thread(target=work, daemon=True).start()
+
+    def _update_loop(self):
+        """Программу часто не закрывают сутками — проверяем новую версию и дальше, раз в 6 часов."""
+        while True:
+            time.sleep(6 * 3600)
+            if self.cfg.get("auto_check_updates") and self.cfg.get("update_repo"):
+                self.check_updates()
 
     def install_update(self, info):
         if FROZEN:  # версия-.exe: подписанный установщик ставится тихо, программа перезапустится сама
@@ -600,6 +608,7 @@ class App:
                     self.overlay.hide()
                     self.shown_hits = []
                     self._status_shown = False
+                    self._stale = False
                 elif kind == "scan_status":
                     if not self.shown_hits and self.cfg.get("region"):
                         try:
@@ -610,13 +619,38 @@ class App:
                         except Exception:
                             log.exception("Плашка статуса не показалась")
                 elif kind == "scan_status_clear":
-                    if getattr(self, "_status_shown", False) and not self.shown_hits:
+                    if getattr(self, "_stale", False) and getattr(self, "_discarded", False):
+                        pass                     # скан устарел ещё до конца: ждём следующий, старое не возвращаем
+                    elif getattr(self, "_stale", False):
+                        # старые цены прятали на время скана, а новых скан не дал — возвращаем старые
+                        self._stale = False
+                        if self.shown_hits and self._last_show_args:
+                            self.overlay.show_results(*self._last_show_args)
+                    elif getattr(self, "_status_shown", False) and not self.shown_hits:
                         self.overlay.hide()
                     self._status_shown = False
+                elif kind == "stale":
+                    # Окно ритуала заметно изменилось (реролл, покупка): старые рамки уже не на своих
+                    # предметах — прячем их сразу, пока идёт новый скан, вместо неверных цен
+                    if self.shown_hits and not getattr(self, "_stale", False) and self.cfg.get("region"):
+                        try:
+                            self.overlay.show_results(self.cfg["region"], [],
+                                                      {"text": tr("Считаю цены…"), "kind": "scan"}, 0,
+                                                      self._cfg_with_grid())
+                            self._stale = True
+                        except Exception:
+                            log.exception("Плашка статуса не показалась")
                 elif kind == "peek_hide":          # на миг для скана (оверлей виден на записи)
-                    self.overlay.hide()
+                    ph = getattr(self.overlay, "peek_hide", None)
+                    if not (ph and ph()):
+                        self.overlay.hide()
+                    if len(ev) > 1:
+                        ev[1].set()                # фоновый поток ждёт, пока оверлей правда спрячется
                 elif kind == "reshow":             # скан ничего нового не дал — возвращаем те же цены
-                    if self.shown_hits and self._last_show_args and not self.overlay.visible:
+                    ps = getattr(self.overlay, "peek_show", None)
+                    if ps and ps():
+                        pass                       # та же картинка, без повторной анимации появления
+                    elif self.shown_hits and self._last_show_args and not self.overlay.visible:
                         self.overlay.show_results(*self._last_show_args)
                 elif kind == "select":
                     self._select()
@@ -636,7 +670,8 @@ class App:
                         self.update_info, self.update_checked = info, True
                     if info or err or manual:
                         self.dashboard.show_update(info, err)
-                    if info and not manual:   # единственное всплывающее уведомление — о новой версии
+                    if info and not manual and info.get("version") != getattr(self, "_toasted_version", None):
+                        self._toasted_version = info.get("version")   # о той же версии — один раз
                         from toast import Toast
                         notes = (info.get("notes") or "").strip().splitlines()
                         Toast(self.root, tr("Вышла версия {v}").format(v=info["version"]),
@@ -751,7 +786,9 @@ class App:
 
     def _show(self, hits_results, summary, source):
         self._warn_stale()
-        jackpots = {(r["name"], r["x"] // 20, r["y"] // 20) for r in hits_results if r["tier"] == "jackpot"}
+        # звук — только на уверенный джекпот (с «?» сначала стоит навести и проверить)
+        jackpots = {(r["name"], r["x"] // 20, r["y"] // 20) for r in hits_results
+                    if r["tier"] == "jackpot" and not r.get("lowconf")}
         if jackpots and jackpots != self._last_jackpots:   # звук только на новый джекпот
             self.play_jackpot()
         self._last_jackpots = jackpots
@@ -768,6 +805,7 @@ class App:
             self.overlay.show_results(*args)
         self.shown_hits = hits_results
         self._status_shown = False
+        self._stale = False
         self._last_show_args = args
         if source in ("manual", "debug") and self.cfg.get("auto_mode") == "after_hotkey":
             self.watching = True
@@ -805,9 +843,12 @@ class App:
     def _grab_clean(self):
         """Кадр без оверлея. На старой Windows прячем оверлей на мгновение."""
         if not self.overlay.capture_safe and self.overlay.visible:
-            self.q.put(("peek_hide",))     # прячем только картинку, показанные цены помним
+            done = threading.Event()
+            self.q.put(("peek_hide", done))     # прячем только картинку, показанные цены помним
             self._peeked = True
-            time.sleep(0.12)
+            # ждём, пока окно правда спрячется (основной поток мог быть занят), и ещё кадр — на перерисовку
+            done.wait(0.6)
+            time.sleep(0.06)
             try:
                 return self._grab()
             finally:
@@ -1045,8 +1086,10 @@ class App:
             return
         gx, gy, c = self._grid_geom
         cx, cy = gx + (i + 0.5) * c, gy + (j + 0.5) * c
+        # вещи нет в ценах — убираем и «узнанную» по картинке маленькую подпись в этой клетке
+        wrong = lambda r: self._vague(r) or (not entry and r["w"] <= c * 1.4 and r["h"] <= c * 1.4)
         keep = [r for r in self.shown_hits
-                if not (r["x"] <= cx <= r["x"] + r["w"] and r["y"] <= cy <= r["y"] + r["h"] and self._vague(r))]
+                if not (r["x"] <= cx <= r["x"] + r["w"] and r["y"] <= cy <= r["y"] + r["h"] and wrong(r))]
         if entry:
             new, _, _ = self._price([self._hover_hit(i, j, entry, count)])
         else:                                              # тултип есть, но такой вещи нет в ценах (редкая и т.п.)
@@ -1059,6 +1102,7 @@ class App:
     def _merge_hover(self, frame, hits):
         """При новом скане: клетки, цену которых узнали наведением, — если там всё тот же предмет."""
         import numpy as np
+        self._hover_noprice = []
         extra = getattr(self, "_hover_extra", None)
         if not extra or not getattr(self, "_grid_geom", None):
             return hits
@@ -1070,10 +1114,15 @@ class App:
             if cell.shape != thumb.shape or float(np.abs(cell.astype(np.int16) - thumb.astype(np.int16)).mean()) > 18:
                 del extra[(i, j)]                          # предмет сменился (реролл, купили, другое окно)
                 continue
-            if not entry:
-                continue
             cx, cy = x + n / 2, y + n / 2
             cover = [h for h in hits if h["x"] <= cx <= h["x"] + h["w"] and h["y"] <= cy <= h["y"] + h["h"]]
+            if not entry:
+                # По подсказке игры это вещь, которой нет в ценах: всё, что поиск «узнал» в этой клетке
+                # по картинке, — ошибка (так «Chaos Orb 1c–2.7 div» встал на чужую стопку). Ставим «нет цены».
+                if cover and all(h["w"] <= n * 1.4 and h["h"] <= n * 1.4 for h in cover):
+                    hits = [h for h in hits if h not in cover]
+                self._hover_noprice.append((x, y, n))
+                continue
             if cover and not any(h["entry"].get("ambiguous") or h.get("alt") for h in cover):
                 continue
             hits = [h for h in hits if h not in cover] + [self._hover_hit(i, j, entry, count)]
@@ -1162,12 +1211,12 @@ class App:
                             lines.append(("good", m[1], False, "farm"))
                 elif way_on:
                     import waystones as WS
-                    r = WS.read(img, ocr=ocr_once, scale=sc, db=self.db)
+                    r = WS.read(img, ocr=ocr_once, scale=sc, db=None)     # без цены: только сводка карты
                     if r:
                         info, evw, (bx0, by0, bx1, by1) = r
-                        text = WS.label(info, evw, self.db.fmt)
+                        text = WS.label(info, None, self.db.fmt)
                         log.info("[карта] %s", text)
-                        lines.append((WS.tier_of(evw), text, evw is None, "waystone"))
+                        lines.append(("mid", text, True, "waystone"))
                         if self.cfg.get("waystone_exp", True):
                             lvl, et = WS.expedition_check(info)
                             if lvl:
@@ -1546,7 +1595,15 @@ class App:
                         self.need_baseline = False
                         self._scan("auto")
                 continue
+            hovering = self._cursor_over_region()
+            if (changed and self.shown_hits and not hovering and not self.need_baseline
+                    and not getattr(self, "_stale", False)):
+                self.q.put(("stale",))
             if not stable:
+                continue
+            if hovering:
+                # Курсор над сеткой: игра показывает подсказку предмета и закрывает ею часть окна.
+                # Скан в этот момент «теряет» закрытые вещи и находит ложные — ждём, пока курсор уйдёт
                 continue
             if self.need_baseline:                    # запоминаем кадр, ничего не сканируя
                 self.last_frame, self.need_baseline = small, False
@@ -1565,6 +1622,26 @@ class App:
                     self.last_frame = small
                     continue
             self._scan("auto")
+
+    def _cursor_over_region(self):
+        """Курсор над окном ритуала (там игра показывает подсказку предмета)."""
+        reg = self.cfg.get("region")
+        if not reg or sys.platform != "win32":
+            return False
+        try:
+            class PT(ctypes.Structure):
+                _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+            pt = PT()
+            if not ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+                return False
+            x, y, w, h = reg
+            g = getattr(self, "_grid_geom", None)
+            if g:                                  # только сама сетка 12×10, без кнопки реролла сверху
+                gx, gy, c = g
+                x, y, w, h = x + gx, y + gy, 12 * c, 10 * c
+            return x <= pt.x < x + w and y <= pt.y < y + h
+        except Exception:
+            return False
 
     CELL_PER_HEIGHT = 52.66 / 1080      # клетка окна ритуала занимает ~4.9% высоты экрана
 
@@ -1623,6 +1700,8 @@ class App:
         if not self.scan_lock.acquire(blocking=False):
             return
         self._peeked = False
+        self._discarded = False
+        self._hover_noprice = []
         try:
             if source in ("manual", "debug"):
                 time.sleep(0.08)  # оверлей успевает исчезнуть
@@ -1673,12 +1752,16 @@ class App:
             if cell:
                 hits = self.matcher.scan(frame, cell, self.cfg.get("match_threshold", 0.8), grid=grid)
                 if grid:  # предметы под курсором / рамкой выделения
-                    hits += self.matcher.find_occluded(frame, grid, hits)
+                    # автоскан идёт, только когда курсора над сеткой нет: закрытых вещей мало, а незнакомые
+                    # базы без цены впустую съедали секунды — даём этому этапу не больше 0.5 с (F6 — без предела)
+                    hits += self.matcher.find_occluded(frame, grid, hits,
+                                                       budget=0.5 if source == "auto" else None)
                     hits = self.matcher.refine_small(frame, hits, grid)  # похожие омены / свитки
                     hits += self.matcher.find_leftovers(frame, grid, hits)  # добор: красный фон, блёклые, кольца/амулеты
                     # отложенные предметы: вся вещь в одной клетке, серая, со знаком ритуала в углу
                     dfound, dunknown = self.matcher.find_deferred(frame, grid, hits)
                     hits += dfound
+                    hits = self.matcher.drop_fragments(frame, grid, hits)
                     unknown = list(getattr(self.matcher, "last_unknown", []))
                 if self.cfg.get("read_stacks", True):
                     self._read_stacks(frame, hits, cell)
@@ -1692,6 +1775,10 @@ class App:
             if grid and hits:
                 self._remember_grid(grid, hits)
             results, total, best = self._price(hits)
+            for x, y, n in getattr(self, "_hover_noprice", []):   # по подсказке: такой вещи нет в ценах
+                results.append({"x": x, "y": y, "w": n, "h": n, "score": 1.0, "name": "—", "value": 0.0,
+                                "tier": "trash", "text": tr("нет цены"), "trend": None, "lowconf": False,
+                                "defer": False, "mythic": False, "silver": True})
             for u in dunknown:          # отложенная вещь без цены на poe.ninja (например, редкая) — тоже видно
                 results.append({"x": u["x"], "y": u["y"], "w": u["w"], "h": u["h"], "score": 1.0,
                                 "name": tr("Отложенный предмет"), "value": 0.0, "tier": "trash",
@@ -1708,6 +1795,25 @@ class App:
                                     "text": tr("наведи ?"), "trend": None, "lowconf": False, "defer": False,
                                     "mythic": False, "silver": True, "unknown": True})
             log.info("[%s] найдено %d предметов за %.2f c", source, len(results), time.time() - t0)
+            if grid:
+                self._keep_recent(frame, grid, results, source, time.time() - t0)
+            if source == "auto" and results:
+                # Пока шёл скан (секунды), окно могло смениться: реролл, покупка. Цены от старого кадра
+                # на новых вещах хуже, чем никаких — проверяем, что на экране всё ещё то же, что сканировали
+                try:
+                    now = self._grab()[0]
+                except Exception:
+                    now = None
+                streak = getattr(self, "_discard_streak", 0)
+                if now is not None and now.shape == frame.shape and streak < 2:
+                    small = self._small(now)
+                    mask = self._compare_mask(small.shape)
+                    if self._cell_diff(small, self.last_frame, mask) >= 8.0:
+                        log.info("[auto] окно поменялось во время скана — результат не показываю, пересканирую")
+                        self._discarded = True
+                        self._discard_streak = streak + 1
+                        return
+                self._discard_streak = 0     # если в окне всё время что-то шевелится — третий раз покажем как есть
 
             if not results:
                 self.empty_streak += 1
@@ -1865,6 +1971,27 @@ class App:
             b, g, r = np.median(ring, 0)
             h["red"] = bool(r >= 18 and r > 3 * max(b, 1) and r > 3 * max(g, 1))
 
+    def _keep_recent(self, frame, grid, results, source, secs):
+        """Последние 8 сканов (картинка окна ритуала + что найдено) — в debug/recent. Если цены встали
+        неверно, по ним видно, что было на экране в момент скана, без повторения. Только окно ритуала,
+        только на этом компьютере; старые снимки удаляются сами."""
+        try:
+            import cv2
+            d = APP_DIR / "debug" / "recent"
+            d.mkdir(parents=True, exist_ok=True)
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            cv2.imwrite(str(d / f"{stamp}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
+            lines = [f"{source} {secs:.2f}s grid={grid}"]
+            lines += [f"{r.get('score', 0):.3f} {r['name']} {r['text']} at {r['x']},{r['y']} {r['w']}x{r['h']}"
+                      + (" ?" if r.get("lowconf") else "") for r in results]
+            (d / f"{stamp}.txt").write_text("\n".join(lines), "utf-8")
+            old = sorted(d.glob("*.jpg"))[:-8]
+            for f in old:
+                f.unlink(missing_ok=True)
+                f.with_suffix(".txt").unlink(missing_ok=True)
+        except Exception:
+            log.exception("Снимок скана не сохранился")
+
     def _dump_debug(self, frame, grid, cell, hits):
         """Alt+D: сохраняет скриншот области, разметку и список совпадений в папку debug/."""
         import cv2
@@ -2012,7 +2139,8 @@ class App:
                  "name": e["name"], "value": v, "tier": tier, "text": text,
                  "trend": trend if trend is not None and abs(trend) >= 15 else None,
                  "lowconf": (e.get("kind") == "unique" and e.get("listings") is not None and e["listings"] < 5)
-                            or bool(hit.get("rescue")),        # узнан на красном фоне «по лучшему из всех» — с «?»
+                            or bool(hit.get("rescue")) or bool(hit.get("guess"))   # узнан «по лучшему из всех» — с «?»
+                            or (tier == "jackpot" and hit.get("score", 1.0) < 0.88),   # дорого, но не уверен
                  "defer": defer, "mythic": mythic, "deferred": bool(hit.get("deferred"))}
             results.append(r)
             total += v

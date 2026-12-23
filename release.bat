@@ -26,6 +26,7 @@ if exist "workflow\windows-installer.yml" (
   mkdir ".github\workflows" 2>nul
   copy /y "workflow\windows-installer.yml" ".github\workflows\windows-installer.yml" >nul
 )
+if exist "workflow\market-daily.yml" copy /y "workflow\market-daily.yml" ".github\workflows\market-daily.yml" >nul
 echo ================================================================
 echo   Выпуск новой версии Exile Appraiser — всё в одном окне
 echo ================================================================

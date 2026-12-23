@@ -202,7 +202,7 @@ def expedition_check(info):
 
 
 def label(info, ev, fmt):
-    """«Карта T15 · ~8 ex · эффект 28% · редкость 25%» (цены нет — только сводка)."""
+    """«Карта T15 · эффект +28% · редк. монстров +25%» (цены трейда больше не собираем — только сводка)."""
     from i18n import tr
     head = tr("Карта T{t}").format(t=info["tier"])
     stats = []                                    # по важности для цены: эффективность и редкость монстров
@@ -212,7 +212,7 @@ def label(info, ev, fmt):
             stats.append(word.format(v=info[k]))
     tail = (" · " + " · ".join(stats[:2])) if stats else ""
     if not ev:
-        return head + tail + " · " + tr("цен карт пока нет")
+        return head + tail
     if ev.get("from"):
         price = tr("от {p}").format(p=fmt(ev["lo"]))
     elif fmt(ev["lo"]) == fmt(ev["hi"]):

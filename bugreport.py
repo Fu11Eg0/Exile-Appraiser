@@ -124,6 +124,13 @@ def make_report(app, out_dir=None):
                         z.writestr("debug/" + f.name, _scrub(f.read_text("utf-8", "replace")))
                     else:
                         z.write(f, "debug/" + f.name)
+            rec = dbg / "recent"                 # последние сканы окна ритуала (только это окно)
+            if rec.is_dir():
+                for f in sorted(rec.glob("*"))[-16:]:
+                    if f.suffix == ".txt":
+                        z.writestr("recent/" + f.name, _scrub(f.read_text("utf-8", "replace")))
+                    elif f.suffix == ".jpg":
+                        z.write(f, "recent/" + f.name)
         st = DATA_DIR / "selftest_report.txt"
         if st.exists():
             z.writestr("selftest_report.txt", _scrub(st.read_text("utf-8", "replace")))

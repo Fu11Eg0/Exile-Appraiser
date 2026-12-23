@@ -194,20 +194,16 @@ class TooLong(RuntimeError):
 
 
 def shard_of(kind, idx, shards):
-    """Карты — в первую часть целиком, таблички — по кругу в остальные.
+    """Таблички — по кругу между частями.
     Части идут параллельно на разных серверах GitHub (у каждого свой лимит трейда и свои 2,5 ч)."""
-    if shards <= 1:
-        return 0
-    if kind == "w":
-        return 0
-    return 1 + idx % (shards - 1)
+    return idx % max(1, shards)
 
 
 def collect(league, shard, shards):
     out = {"version": 2, "league": league, "date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
            "source": "github", "results": {}, "waystones": {}}
     tq = [q for i, q in enumerate(M.queries(T._load_rules()[0])) if shard_of("t", i, shards) == shard]
-    wq = [q for i, q in enumerate(W.queries()) if shard_of("w", i, shards) == shard]
+    wq = []                    # цены карт больше не собираем — на карте показываем только сводку
     total, n, ok = len(tq) + len(wq), 0, 0
     log(f"часть {shard + 1}/{shards}: табличек {len(tq)}, карт {len(wq)}")
     try:
@@ -277,13 +273,13 @@ def merge(out_path, prev_path, parts):
                 if "rows" in v:
                     out[sect][k] = v
     ok = len(out["results"]) + len(out["waystones"])
-    total = len(M.queries(T._load_rules()[0])) + len(W.queries())
+    total = len(M.queries(T._load_rules()[0]))
     kept = 0
     try:
         with open(prev_path, encoding="utf-8") as f:
             prev = json.load(f)
         if prev.get("league") == league:
-            for sect in ("results", "waystones"):
+            for sect in ("results",):
                 for k, v in (prev.get(sect) or {}).items():
                     if "rows" in v and k not in out[sect]:
                         out[sect][k] = v

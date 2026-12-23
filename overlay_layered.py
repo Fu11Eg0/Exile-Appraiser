@@ -109,6 +109,7 @@ class LayeredOverlay:
 
     # ---------- вывод картинки в окно ----------
     def _blit(self, img, x, y):
+        self._last_img, self._last_pos = img, (x, y)
         w, h = img.size
         arr = np.asarray(img, dtype=np.uint16)                  # RGBA
         a = arr[:, :, 3:4]
@@ -136,9 +137,24 @@ class LayeredOverlay:
             gdi32.DeleteDC(mem_dc)
             user32.ReleaseDC(None, screen_dc)
 
+    CROSS = 0.16          # с: старые рамки гаснут, пока проявляются новые (реролл, новый скан)
+
     def _frame(self, t, fade=1.0):
         """Кадр сцены; при прокрутке списка Экспедиции — сдвинутый на dy и обрезанный по списку."""
         img = self._scene.frame_at(t, fade)
+        prev = getattr(self, "_prev_img", None)
+        if prev is not None:
+            if t < self.CROSS:
+                k = 1.0 - t / self.CROSS
+                if prev.size == img.size:
+                    old = prev.copy()
+                else:                          # другая высота (плашка снизу): угол тот же — кладём в новый размер
+                    old = Image.new("RGBA", img.size, (0, 0, 0, 0))
+                    old.paste(prev.crop((0, 0, min(prev.width, img.width), min(prev.height, img.height))), (0, 0))
+                old.putalpha(old.getchannel("A").point(lambda a: int(a * k)))
+                img = Image.alpha_composite(old, img)
+            else:
+                self._prev_img = None
         dy = int(round(getattr(self, "_dy", 0)))
         if not dy or not getattr(self, "_clip", None):
             return img
@@ -161,10 +177,12 @@ class LayeredOverlay:
 
     def _start(self, scene, x, y, seconds, clip=None):
         self._stop_anim()
+        # если на экране уже были цены на этом же месте — плавно гасим их под новыми
+        self._prev_img = self._last_img if (self.visible and getattr(self, "_last_pos", None) == (x, y)) else None
         self._scene, self._pos = scene, (x, y)
         self._clip, self._dy = clip, 0
         self._t0 = time.time()
-        self._blit(scene.frame_at(0, fade=0.0), x, y)
+        self._blit(self._frame(0, fade=0.0), x, y)
         user32.SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, 0x0001 | 0x0002 | SWP_FLAGS)
         user32.ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
         self.visible = True
@@ -176,10 +194,11 @@ class LayeredOverlay:
         if not self.visible or not self._scene:
             return
         t = time.time() - self._t0
-        fade = min(1.0, t / 0.18)                               # плавное появление
-        if fade < 1.0 or self._scene.has_pulse:
+        fade = min(1.0, t / 0.18)                               # плавное появление (если у сцены нет своего)
+        busy = self._scene.busy(t) if hasattr(self._scene, "busy") else (45 if self._scene.has_pulse else None)
+        if fade < 1.0 or busy or getattr(self, "_prev_img", None) is not None:
             self._blit(self._frame(t, fade), *self._pos)
-            self._job = self.root.after(45, self._tick)
+            self._job = self.root.after(busy or 30, self._tick)
 
     def _stop_anim(self):
         for job in (self._job, self._hide_job):
@@ -190,12 +209,35 @@ class LayeredOverlay:
                     pass
         self._job = self._hide_job = None
 
+    # ---------- спрятать на миг (снимок экрана для скана) и вернуть без повторной анимации ----------
+    def peek_hide(self):
+        if not self.visible:
+            return False
+        self._stop_anim()
+        user32.ShowWindow(self.hwnd, SW_HIDE)
+        self.visible = False
+        self._peek = True
+        return True
+
+    def peek_show(self):
+        if not getattr(self, "_peek", False) or not self._scene:
+            return False
+        self._peek = False
+        self._prev_img = None
+        # продолжаем с того же места: появление уже было — сразу готовая картинка (пульс идёт дальше)
+        user32.ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
+        self.visible = True
+        self._tick()
+        return True
+
     # ---------- интерфейс как у overlay.Overlay ----------
     def hide(self):
         self._stop_anim()
         user32.ShowWindow(self.hwnd, SW_HIDE)
         self.visible = False
         self._scene = None
+        self._prev_img = None
+        self._peek = False
 
     def show_results(self, region, results, summary, seconds, cfg=None):
         cfg = cfg or {}

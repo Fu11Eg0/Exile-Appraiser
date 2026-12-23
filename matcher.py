@@ -5,10 +5,13 @@ import statistics
 from concurrent.futures import ThreadPoolExecutor
 
 import cv2
+import time
+
 import numpy as np
 
 log = logging.getLogger("matcher")
 
+GRID_COARSE = os.environ.get('GRID_COARSE', '1') == '1'   # быстрый грубый отбор по сетке
 GRID_COLS = 12  # ширина сетки окна награды ритуала в клетках
 SCALES = (0.98, 0.96, 0.94, 1.02)  # запасные масштабы: картинка в игре чуть отличается от иконки
 
@@ -348,7 +351,12 @@ class Matcher:
         def coarse(i):
             return [(s, x + bx0 * f, y + by0 * f, i) for s, x, y in self._peaks(small, small_t[i], coarse_thr)]
 
-        cands = [c for lst in self.pool.map(coarse, range(len(self.templates))) for c in lst]
+        if grid and GRID_COARSE:
+            # Быстрый путь: предметы стоят ровно по клеткам — сравниваем иконки только в занятых клетках
+            # (и в паре пикселей вокруг), всё сразу матрицами. Результат тот же, что у скольжения по всему окну
+            cands = self._coarse_grid(screen, grid, f, small_t, coarse_thr)
+        else:
+            cands = [c for lst in self.pool.map(coarse, range(len(self.templates))) for c in lst]
 
         def refine(c):
             _, x, y, i = c
@@ -396,6 +404,77 @@ class Matcher:
 
         hits = [r for r in self.pool.map(refine, cands) if r]
         return self._nms(hits)
+
+    def _coarse_grid(self, screen, grid, f, small_t, thr, reach=2):
+        """Грубый отбор по сетке. Для каждого размера (1×1, 2×2, 2×4…) — все места, где этот размер целиком
+        лежит на занятых клетках; вырезаем кусок экрана с допуском ±reach пикселей (в уменьшенном масштабе)
+        и считаем то же TM_CCOEFF_NORMED, что matchTemplate, но одним умножением матриц для всех иконок.
+        → [(сходство, x, y, индекс иконки)] в координатах уменьшенного экрана."""
+        c, ox, oy = grid["cell"], grid["ox"], grid["oy"]
+        H, W = screen.shape[:2]
+        small = cv2.resize(screen, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f != 1.0 else screen
+        sH, sW = small.shape[:2]
+        occ = set()
+        for i in range(-1, int(W / c) + 2):
+            for j in range(-1, int(H / c) + 2):
+                x, y = int(round(ox + i * c)), int(round(oy + j * c))
+                if x < -2 or y < -2 or x + c > W + 2 or y + c > H + 2:
+                    continue
+                cell = screen[max(0, y + 5):max(0, y + int(c) - 5), max(0, x + 5):max(0, x + int(c) - 5)]
+                if cell.size and float(cell.reshape(-1, 3).mean(0).max()) >= 8:
+                    occ.add((i, j))
+        if not occ:
+            return []
+        key = id(small_t)
+        if getattr(self, "_cg_key", None) != key:
+            groups = {}
+            for k, t in enumerate(small_t):
+                groups.setdefault(t.shape, []).append(k)
+            mats = {}
+            for shp, ids in groups.items():
+                M = np.stack([small_t[k].astype(np.float32).reshape(-1, 3) for k in ids])   # (n, px, 3)
+                M -= M.mean(axis=1, keepdims=True)                     # как в TM_CCOEFF: минус среднее по каналу
+                M = M.reshape(len(ids), -1)
+                nrm = np.linalg.norm(M, axis=1, keepdims=True)
+                nrm[nrm == 0] = 1
+                mats[shp] = (np.array(ids), (M / nrm).T.copy())       # (dim, n)
+            self._cg_key, self._cg_mats = key, mats
+        cands = []
+        offs = [(dx, dy) for dy in range(-reach, reach + 1) for dx in range(-reach, reach + 1)]
+        smallf = small.astype(np.float32)
+        for (th, tw, _), (ids, MT) in self._cg_mats.items():
+            cw, ch = max(1, round(tw / (c * f))), max(1, round(th / (c * f)))
+            anchors = [(i, j) for (i, j) in occ
+                       if all((i + a, j + b) in occ for a in range(cw) for b in range(ch))]
+            if not anchors:
+                continue
+            P, where, spans = [], [], []
+            for (i, j) in anchors:
+                ax, ay = int(round((ox + i * c) * f)), int(round((oy + j * c) * f))
+                start = len(where)
+                for dx, dy in offs:
+                    x, y = ax + dx, ay + dy
+                    if x < 0 or y < 0 or x + tw > sW or y + th > sH:
+                        continue
+                    P.append(smallf[y:y + th, x:x + tw].reshape(-1, 3))
+                    where.append((x, y))
+                if len(where) > start:
+                    spans.append((start, len(where)))
+            if not P:
+                continue
+            P = np.stack(P)
+            P -= P.mean(axis=1, keepdims=True)
+            P = P.reshape(len(where), -1)
+            nrm = np.linalg.norm(P, axis=1, keepdims=True)
+            nrm[nrm == 0] = 1
+            S = (P / nrm) @ MT                                          # (места, иконки)
+            # лучшее смещение для каждой пары «клетка × иконка» (сначала отсекаем всё, что ниже порога)
+            for a, k in zip(*np.where(np.maximum.reduceat(S, [a0 for a0, _ in spans], axis=0) >= thr)):
+                a0, a1 = spans[a]
+                b = int(S[a0:a1, k].argmax())
+                x, y = where[a0 + b]
+                cands.append((float(S[a0 + b, k]), float(x), float(y), int(ids[k])))
+        return cands
 
     @staticmethod
     def _is_red(crop, mask, dx, dy):
@@ -701,7 +780,7 @@ class Matcher:
                 h["alt"] = self.templates[i2].entry   # почти одинаково похожи — покажем оба
         return hits
 
-    def find_occluded(self, screen, grid, hits, thr_tiles=0.74, thr_plain=0.35):
+    def find_occluded(self, screen, grid, hits, thr_tiles=0.74, thr_plain=0.35, budget=None):
         """Ищет предметы в занятых клетках, которые обычный поиск пропустил."""
         c, ox, oy = grid["cell"], grid["ox"], grid["oy"]
         H, W = screen.shape[:2]
@@ -758,12 +837,22 @@ class Matcher:
                 sc = mat @ (v / nv)
                 top = 12 if cw * ch <= 1 else 5  # омены похожи друг на друга — берём больше вариантов
                 for k in np.argsort(sc)[-top:]:
-                    cands.append((int(ids[k]), i, j))
+                    cands.append((float(sc[k]), int(ids[k]), i, j))
 
         found = []
         plains = {}                                    # (клетка, размер) -> [(сходство, находка)]
         sockets = {}                                   # (клетка, размер) -> (маска гнёзд на win, их число)
-        for idx, i, j in dict.fromkeys(cands):         # без повторов
+        # Точная проверка дорогая (маска, несколько масштабов). Самые похожие по грубому сравнению — первыми,
+        # и не дольше budget секунд (если задан): незнакомые вещи (обычные базы без цены) иначе съедают секунды впустую
+        seen, order = set(), []
+        for sc_, idx, i, j in sorted(cands, key=lambda c: -c[0]):
+            if (idx, i, j) not in seen:
+                seen.add((idx, i, j))
+                order.append((idx, i, j))
+        t_end = time.time() + (budget if budget else 1e9)
+        for n_c, (idx, i, j) in enumerate(order):
+            if n_c % 16 == 0 and time.time() > t_end:
+                break
             tpl0, mask0 = full[idx], masks[idx]
             h, w = tpl0.shape[:2]
             x, y = pos(i, j)
@@ -842,8 +931,70 @@ class Matcher:
                 ok = True
             if ok:
                 hit["score"] = best
+                hit["guess"] = best < 0.74          # узнан «по отрыву от остальных», а не по сходству — с «?»
                 found.append(hit)
         return self._nms(found)
+
+    def drop_fragments(self, screen, grid, hits, min_score=0.86):
+        """Убирает ложные «маленькие» находки на куске большого предмета. Посох или шлем, который не
+        узнали целиком, режется на клетки — и в одной из них случайно «находится» омен или амулет
+        (так получился «джекпот 3.1 div» на клетке посоха). Признак: у находки 1×1 у края клетки,
+        где у иконки пусто (фон), на экране нарисовано что-то ещё — картинка продолжается в соседнюю
+        клетку, которую не узнал никто. У настоящего кольца или омена у краёв клетки только фон."""
+        c, ox, oy = grid["cell"], grid["ox"], grid["oy"]
+        H, W = screen.shape[:2]
+        idx_of = {id(t.entry): k for k, t in enumerate(self.templates)}
+
+        def cell_of(h):
+            return round((h["x"] - ox) / c), round((h["y"] - oy) / c)
+
+        claimed = set()
+        for h in hits:
+            i0, j0 = cell_of(h)
+            claimed |= {(i0 + a, j0 + b) for a in range(max(1, round(h["w"] / c)))
+                        for b in range(max(1, round(h["h"] / c)))}
+
+        def occupied(i, j):
+            x, y = int(round(ox + i * c)), int(round(oy + j * c))
+            if x < 0 or y < 0 or x + c > W or y + c > H:
+                return False
+            cell = screen[y + 5:y + int(c) - 5, x + 5:x + int(c) - 5]
+            return bool(cell.size) and float(cell.reshape(-1, 3).mean(0).max()) >= 12
+
+        def art_beyond_icon(h, side):
+            """Доля пикселей у края `side`, где у иконки фон, а на экране — не фон."""
+            k = idx_of.get(id(h["entry"]))
+            if k is None:
+                return 0.0
+            t = self.templates[k]
+            mk = cv2.resize(t.rgba[:, :, 3], (h["w"], h["h"]), interpolation=cv2.INTER_AREA) > 60
+            win = screen[h["y"]:h["y"] + h["h"], h["x"]:h["x"] + h["w"]]
+            if win.shape[:2] != mk.shape or win.size == 0:
+                return 0.0
+            bgpx = win[~mk]
+            if len(bgpx) < 30:
+                return 0.0
+            bg = np.median(bgpx.reshape(-1, 3), axis=0)
+            b = max(3, int(h["w"] * 0.1))               # полоса у края, ~5 px
+            band = {(1, 0): np.s_[:, -b:], (-1, 0): np.s_[:, :b], (0, 1): np.s_[-b:, :], (0, -1): np.s_[:b, :]}[side]
+            wb, mb = win[band], mk[band]
+            free = ~mb
+            if free.sum() < 0.5 * mb.size:               # у иконки здесь самой есть картинка — не судим
+                return 0.0
+            diff = np.abs(wb.astype(np.int16) - bg.astype(np.int16)).max(axis=2)
+            return float((diff[free] > 30).mean())
+
+        out = []
+        for h in hits:
+            small = round(h["w"] / c) <= 1 and round(h["h"] / c) <= 1
+            if small and not h.get("deferred") and h.get("score", 1.0) < min_score:
+                i, j = cell_of(h)
+                if any((i + a, j + b) not in claimed and occupied(i + a, j + b)
+                       and art_beyond_icon(h, (a, b)) > 0.3
+                       for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1))):
+                    continue
+            out.append(h)
+        return out
 
     # ---------- отложенные предметы ----------
     # Отложенный (deferred) предмет игра рисует в ОДНОЙ клетке: вся картинка вещи вписана в квадрат

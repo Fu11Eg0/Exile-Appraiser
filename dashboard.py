@@ -113,7 +113,7 @@ NAV = [
     ("ritual",     tr("Ритуал"),     tr("Цены на награды ритуала — прямо на предметах")),
     ("tablets",    tr("Таблички"),   tr("Оценка табличек при наведении и отбор Irradiated для фарма")),
     ("expedition", tr("Экспедиция"), tr("Цены рецептов Runeshape и оценка слухов острова")),
-    ("waystones",  tr("Карты"),      tr("Цена вейстоуна при наведении и оценка «для экспедиции»")),
+    ("waystones",  tr("Карты"),      tr("Сводка вейстоуна при наведении: экспедиция и опасные моды")),
     ("prices",     tr("Цены"),       tr("Все цены с poe.ninja: поиск и сортировка")),
     ("keys",       tr("Клавиши"),    tr("Горячие клавиши и проверка, не заняты ли они игрой")),
     ("look",       tr("Вид"),        tr("Тема программы, валюта цен, палитры и цвета рамок")),
@@ -565,9 +565,8 @@ class Dashboard:
         if key == "waystones":
             import tablet_market as M
             from paths import DATA_DIR
-            src = M.market_text(DATA_DIR, "waystones") or tr("цены карт появятся после ежедневного обновления")
-            return (tr("наведи на карту • {src}").format(src=src),
-                    tr("Оценка при наведении курсора  •  {src}").format(src=src))
+            return (tr("наведи на карту • экспедиция и опасные моды"),
+                    tr("Сводка при наведении курсора  •  годится ли для экспедиции и опасные моды"))
         rum = tr("слухи острова: да") if self.cfg.get("rumours", True) else tr("слухи острова: нет")
         return (tr("{k} — в окне рецептов • {rum}").format(k=scan, rum=rum),
                 tr("Клавиша цен: {k} в окне Runeshape Combinations  •  {rum}").format(k=scan, rum=rum))
@@ -1159,9 +1158,9 @@ class Dashboard:
                "10% Crystal не сравнивается с 6%."),
         ])
 
-        c = T.card(body, tr("Цены табличек и карт"),
+        c = T.card(body, tr("Цены табличек"),
                    tr("Обновляются сами раз в сутки: цены собираются по лотам трейда с мгновенным выкупом "
-                      "(по каждому ценному сочетанию модов и по картам) и скачиваются программой с GitHub. "
+                      "(по каждому ценному сочетанию модов) и скачиваются программой с GitHub. "
                       "Ничего запускать не нужно. Лоты старше двух недель и подозрительно дешёвые "
                       "(приманки, опечатки) в расчёт не идут."))
         row = ttk.Frame(c, style="Card.TFrame")
@@ -1236,16 +1235,10 @@ class Dashboard:
         body = self._mode_hero(p, "waystones")
         self._steps(body, tr("Как это работает"), [
             tr("Наведи курсор на карту (вейстоун) — в инвентаре, тайнике или у торговца."),
-            tr("Под подсказкой игры появится цена: по лотам трейда того же тира, у которых эффективность "
-               "и редкость монстров, редкость предметов и размер групп не слабее твоих."),
-            tr("Второй строкой — годится ли карта для Экспедиции (гайд Fubgun): лучше всего 8 модов и "
-               "эффективность монстров, потом редкость монстров."),
+            tr("Под подсказкой игры появится сводка: тир и главные статы карты (эффективность и редкость "
+               "монстров, редкость предметов, размер групп)."),
+            tr("Ниже — годится ли карта для Экспедиции (гайд Fubgun) и есть ли на ней опасные моды."),
         ])
-        c = T.card(body, tr("Цены карт"),
-                   tr("Обновляются сами раз в сутки вместе с ценами табличек — по лотам трейда карт T14–T16."))
-        self.way_info = ttk.Label(c, text="", style="Muted.TLabel")
-        self.way_info.pack(anchor="w", pady=(4, 0))
-        self.refresh_tablets_info()
         c = T.card(body, tr("Экспедиция"))
         ttk.Checkbutton(c, text=tr("Помечать карты «для экспедиции»"),
                         variable=self.waystone_exp, command=self._save_overlay).pack(anchor="w")
@@ -1253,7 +1246,7 @@ class Dashboard:
                              "★ — 8 модов и эффективность 15%+."), style="Muted.TLabel", wraplength=640,
                   justify="left").pack(anchor="w", padx=(24, 0))
         c = T.card(body, tr("Опасные карты"))
-        ttk.Checkbutton(c, text=tr("Помечать опасные карты «⚠ ОПАСНО» (красная строка под ценой)"),
+        ttk.Checkbutton(c, text=tr("Помечать опасные карты «⚠ ОПАСНО» (красная строка под сводкой)"),
                         variable=self.waystone_danger, command=self._save_overlay).pack(anchor="w")
         ttk.Label(c, text=tr("Опасные моды: доп. урон монстров огнём / холодом / молнией / хаосом, пробитие "
                              "сопротивлений, крит монстров, минус к максимальным сопротивлениям, меньше "
@@ -1601,11 +1594,12 @@ class Dashboard:
             self._prev_bg = bg
             self._prev_scene = render.build_scene(W, H, (0, 0), results, None, style)
         frame = self._prev_bg.copy()
-        frame.alpha_composite(self._prev_scene.frame_at(time.time() - self._preview_t0))
+        # предпросмотр раз в 4.2 с заново «проигрывает» появление рамок — видно, как они встают в игре
+        frame.alpha_composite(self._prev_scene.frame_at((time.time() - self._preview_t0) % 4.2))
         self._prev_img = ImageTk.PhotoImage(frame)
         for lbl in self.previews:
             lbl.config(image=self._prev_img)
-        if not static and self.root.winfo_viewable() and self._prev_scene.has_pulse \
+        if not static and self.root.winfo_viewable() \
                 and self.current in ("look", "overlay"):
             self.root.after(60, self._draw_preview)
         elif not static:
@@ -1690,11 +1684,7 @@ class Dashboard:
             self.tab_info.config(text=msg or M.market_text(DATA_DIR, "tablets") or tr("пока по встроенной таблице"))
         except Exception:
             pass
-        try:
-            self.way_info.config(text=M.market_text(DATA_DIR, "waystones")
-                                 or tr("цены карт появятся после ежедневного обновления"))
-        except Exception:
-            pass
+
 
     def _scale_moved(self, init=False):
         v = round(float(self.scale_var.get()) * 20) / 20           # шаг 5%

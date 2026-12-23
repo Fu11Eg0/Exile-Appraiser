@@ -63,6 +63,9 @@ class Scene:
         self.pulse = Image.new("RGBA", (w, h), (0, 0, 0, 0))  # свечение джекпотов (пульсирует)
         self.has_pulse = False
         self.mythic = []          # рамки «мификов» (очень дорогие вещи): переливаются радугой
+        self.items = []           # (x0, y0, x1, y1, tier, цвет) — для анимации появления
+        self.goodglow = Image.new("RGBA", (w, h), (0, 0, 0, 0))   # «дышащее» свечение хороших вещей
+        self.has_breath = False
 
     def _put(self, img, x, y):
         """Накладывает картинку, даже если она частично вылезает за край (старые Pillow на это падают)."""
@@ -80,6 +83,7 @@ class Scene:
         q = lambda v: max(1, int(round(v * k)))
         d = ImageDraw.Draw(self.base)
         r = q(7)
+        self.items.append((x0, y0, x1, y1, tier, rgb))
         if tier == "jackpot":
             o = q(3)
             d.rounded_rectangle((x0 - o, y0 - o, x1 + o, y1 + o), r + 2, outline=rgb + (255,), width=q(4))
@@ -102,6 +106,11 @@ class Scene:
             if glow_on and tier != "trash":
                 g = ImageDraw.Draw(self.glow)
                 g.rounded_rectangle((x0 - 2, y0 - 2, x1 + 2, y1 + 2), r + 2, outline=rgb + (150,), width=q(6))
+            if glow_on and tier == "good":
+                # хорошая вещь (не джекпот) медленно «дышит» — глаз цепляется, но не кричит
+                g = ImageDraw.Draw(self.goodglow)
+                g.rounded_rectangle((x0 - 4, y0 - 4, x1 + 4, y1 + 4), r + 4, outline=rgb + (230,), width=q(9))
+                self.has_breath = True
 
     def pill(self, cx, y, text, color, size, anchor="bottom", extra=None, extra_color=None):
         """Полупрозрачная «таблетка» с ценой. anchor: bottom — y это нижний край, top — верхний,
@@ -330,8 +339,101 @@ class Scene:
             self.glow = self.glow.filter(ImageFilter.GaussianBlur(5))
             if self.has_pulse:
                 self.pulse = self.pulse.filter(ImageFilter.GaussianBlur(8))
+            if self.has_breath:
+                self.goodglow = self.goodglow.filter(ImageFilter.GaussianBlur(7))
         self._static = Image.alpha_composite(self.glow, self.base)
         self._myth = self._mythic_frames() if self.mythic else None
+        self._prepare_appear()
+
+    # ---------- анимации ----------
+    APPEAR = 0.24        # сколько длится появление одной рамки, с
+    BURST = 0.75         # «вспышка» вокруг джекпота при появлении, с
+    SHEEN_EVERY, SHEEN_LEN = 2.8, 0.7   # блик по рамке джекпота
+
+    def _prepare_appear(self):
+        """Карта задержек: каждая рамка со своим ценником проявляется чуть позже соседки выше/левее."""
+        self._delay = None
+        self._appear_end = 0.0
+        self._sheens = []
+        if not self.items:
+            return
+        k = self.style.get("scale", 1.0)
+        # плавная волна наискосок от верхнего левого предмета к нижнему правому — без резких границ
+        xs0 = min(it[0] for it in self.items); ys0 = min(it[1] for it in self.items)
+        xs1 = max(it[2] for it in self.items); ys1 = max(it[3] for it in self.items)
+        span = max(1.0, (xs1 - xs0) * 0.6 + (ys1 - ys0))
+        spread = min(0.4, 0.06 + 0.035 * len(self.items))      # чем больше вещей, тем длиннее волна
+        yy, xx = np.mgrid[0:self.h, 0:self.w].astype(np.float32)
+        D = np.clip(((xx - xs0) * 0.6 + (yy - ys0)) / span, 0.0, 1.0) * spread
+        mx = spread
+        for x0, y0, x1, y1, tier, rgb in self.items:
+            d = float(np.clip(((x0 - xs0) * 0.6 + (y0 - ys0)) / span, 0.0, 1.0) * spread)
+            if tier == "jackpot":
+                # маска контура рамки — по ней пробегает блик
+                m = int(6 * k)
+                bx, by = int(x0) - m, int(y0) - m
+                W, H = int(x1 - x0) + 2 * m, int(y1 - y0) + 2 * m
+                ring = Image.new("L", (W, H), 0)
+                ImageDraw.Draw(ring).rounded_rectangle((m - 3, m - 3, W - m + 3, H - m + 3), int(9 * k),
+                                                       outline=255, width=max(2, int(5 * k)))
+                ring = ring.filter(ImageFilter.GaussianBlur(1))
+                self._sheens.append((np.asarray(ring, np.float32) / 255, bx, by, rgb, d))
+        self._delay = D
+        self._appear_end = mx + self.APPEAR
+
+    def busy(self, t):
+        """Нужно ли сейчас перерисовывать кадры (и как часто, мс). None — картинка застыла."""
+        if t < self._appear_end + 0.05 or (self._sheens and t < max(s[4] for s in self._sheens) + self.BURST):
+            return 30
+        if self.has_pulse or self._sheens or getattr(self, "_myth", None):
+            return 45
+        if self.has_breath and self.style.get("pulse", True):
+            return 80                                      # медленное «дыхание» — редких кадров хватает
+        return None
+
+    def _appear_alpha(self, img, t):
+        if self._delay is None or t >= self._appear_end:
+            return img
+        a = np.clip((t - self._delay) / self.APPEAR, 0.0, 1.0)
+        a = 1.0 - (1.0 - a) ** 3                            # мягкое торможение в конце
+        arr = np.array(img)
+        arr[:, :, 3] = (arr[:, :, 3] * a).astype(np.uint8)
+        return Image.fromarray(arr, "RGBA")
+
+    def _draw_jackpot_fx(self, img, t):
+        """Вспышка-волна при появлении джекпота и блик, который пробегает по его рамке."""
+        k = self.style.get("scale", 1.0)
+        for mask, bx, by, rgb, d in self._sheens:
+            H, W = mask.shape
+            # 1) волна: светлый контур расходится наружу и гаснет
+            p = (t - d) / self.BURST
+            if 0.0 <= p < 1.0:
+                e = int((4 + 44 * p) * k)
+                lay = Image.new("RGBA", (W + 2 * e, H + 2 * e), (0, 0, 0, 0))
+                al = int(255 * (1 - p) ** 2)
+                ImageDraw.Draw(lay).rounded_rectangle((2, 2, W + 2 * e - 3, H + 2 * e - 3), int((12 + e) * 0.8),
+                                                      outline=lighten(rgb, 0.5) + (al,), width=max(2, int(4 * k * (1 - p) + 1)))
+                lay = lay.filter(ImageFilter.GaussianBlur(max(1, int(2 * k))))
+                self._put_on(img, lay, bx - e, by - e)
+            # 2) блик: светлая полоса наискосок пробегает по контуру раз в несколько секунд
+            q = ((t - d - 0.4) % self.SHEEN_EVERY) / self.SHEEN_LEN if t > d + 0.4 else 2.0
+            if q < 1.0:
+                yy, xx = np.mgrid[0:H, 0:W]
+                diag = (xx + yy * 0.6) / (W + H * 0.6)
+                band = np.clip(1.0 - np.abs(diag - (q * 1.5 - 0.25)) / 0.09, 0.0, 1.0)
+                alpha = (mask * band * 255).astype(np.uint8)
+                if alpha.any():
+                    col = np.empty((H, W, 4), np.uint8)
+                    col[:, :, :3] = lighten(rgb, 0.85)
+                    col[:, :, 3] = alpha
+                    self._put_on(img, Image.fromarray(col, "RGBA"), bx, by)
+
+    def _put_on(self, img, lay, x, y):
+        x, y = int(x), int(y)
+        l, tp = max(0, -x), max(0, -y)
+        r, b = min(lay.width, self.w - x), min(lay.height, self.h - y)
+        if r > l and b > tp:
+            img.alpha_composite(lay.crop((l, tp, r, b)), (x + l, y + tp))
 
     def frame_at(self, t: float, fade=1.0):
         """Кадр в момент t (секунды). fade — общая прозрачность для плавного появления."""
@@ -353,9 +455,20 @@ class Scene:
                 r, b = min(ring.width, self.w - x), min(ring.height, self.h - y)
                 if r > l and b > tp:
                     img.alpha_composite(ring.crop((l, tp, r, b)), (x + l, y + tp))
+        if self.has_breath and self.style.get("glow", True):
+            # «дыхание» хороших вещей: период 2.4 с, от едва заметного до мягкого свечения
+            b = 0.25 + 0.55 * (0.5 + 0.5 * math.sin(t * 2 * math.pi / 2.4)) if self.style.get("pulse", True) else 0.5
+            gl = self.goodglow.copy()
+            gl.putalpha(gl.getchannel("A").point(lambda a: int(a * b)))
+            img = Image.alpha_composite(gl, img)
+        if getattr(self, "_sheens", None):
+            img = img.copy() if img is self._static else img
+            self._draw_jackpot_fx(img, t)
         if getattr(self, "_caption_icon", None):
             img = img.copy() if img is self._static else img
             self._draw_caption_icon(img, t)
+        if getattr(self, "_delay", None) is not None:
+            return self._appear_alpha(img, t)     # своя волна появления вместо общего fade
         if fade < 1.0:
             img = img.copy()
             img.putalpha(img.getchannel("A").point(lambda a: int(a * fade)))
