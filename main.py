@@ -1893,29 +1893,44 @@ class App:
                 self._remember_grid(grid)
             if cell and grid and not self.shown_hits and self.cfg.get("scan_status", True):
                 self.q.put(("scan_status",))       # сразу видно, что программа работает
+            st = {"сетка": time.time() - t0}              # сколько занял каждый этап — видно в журнале
+            ts = time.time()
+
+            def lap(name):
+                nonlocal ts
+                st[name] = st.get(name, 0.0) + time.time() - ts
+                ts = time.time()
             if cell:
                 hits = self.matcher.scan(frame, cell, self.cfg.get("match_threshold", 0.8), grid=grid)
+                lap("поиск")
                 if grid:  # предметы под курсором / рамкой выделения
                     # автоскан идёт, только когда курсора над сеткой нет: закрытых вещей мало, а незнакомые
-                    # базы без цены впустую съедали секунды — даём этому этапу не больше 0.5 с (F6 — без предела)
+                    # базы без цены впустую съедали секунды — даём этому этапу не больше 0.25 с (F6 — без предела)
                     hits += self.matcher.find_occluded(frame, grid, hits,
-                                                       budget=0.5 if source == "auto" else None)
+                                                       budget=0.25 if source == "auto" else None)
+                    lap("закрытые")
                     hits = self.matcher.refine_small(frame, hits, grid)  # похожие омены / свитки
+                    lap("уточнение")
                     hits += self.matcher.find_leftovers(frame, grid, hits)  # добор: красный фон, блёклые, кольца/амулеты
+                    lap("добор")
                     # отложенные предметы: вся вещь в одной клетке, серая, со знаком ритуала в углу
                     dfound, dunknown = self.matcher.find_deferred(frame, grid, hits)
                     hits += dfound
                     hits = self.matcher.drop_fragments(frame, grid, hits)
                     unknown = list(getattr(self.matcher, "last_unknown", []))
+                    lap("отложенные")
                 if self.cfg.get("read_stacks", True):
                     self._read_stacks(frame, hits, cell)
+                    lap("стопки")
                 self._read_tiers(frame, hits)
+                lap("орбы I/II/III")
             if source == "debug":
                 self._dump_debug(frame, grid, cell, hits)
             if cell and grid:
                 hits = self._merge_hover(frame, hits)
             self.last_frame = self._small(frame)
             self._mark_unaffordable(frame, hits)
+            lap("прочее")
             if grid and hits:
                 self._remember_grid(grid, hits)
             results, total, best = self._price(hits)
@@ -1938,7 +1953,8 @@ class App:
                                     "name": tr("Не узнан"), "value": 0.0, "tier": "trash",
                                     "text": tr("наведи ?"), "trend": None, "lowconf": False, "defer": False,
                                     "mythic": False, "silver": True, "unknown": True})
-            log.info("[%s] найдено %d предметов за %.2f c", source, len(results), time.time() - t0)
+            log.info("[%s] найдено %d предметов за %.2f c (%s)", source, len(results), time.time() - t0,
+                     ", ".join(f"{k} {v:.2f}" for k, v in st.items() if v >= 0.01))
             if grid:
                 self._keep_recent(frame, grid, results, source, time.time() - t0)
             if source == "auto" and results:

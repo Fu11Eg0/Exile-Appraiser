@@ -67,6 +67,9 @@ def tier_entries(group: list[dict], base: str) -> dict | None:
     return out if len(out) >= 2 and len(out) == len(by) else None
 
 
+# Грубый отбор по сетке: допуск ±пикселей (в половинном масштабе). Сетка меряется точно, а точная
+# проверка всё равно ищет в ±10 px — ±1 даёт тот же результат, что ±2, но в 3 раза быстрее (24.12.2026)
+COARSE_REACH = int(os.environ.get("POE2_COARSE_REACH", "1"))
 RED_SLACK = 0.06   # на красном фоне допускаем совпадение чуть хуже (0.74 вместо 0.8)
 
 
@@ -405,12 +408,13 @@ class Matcher:
         hits = [r for r in self.pool.map(refine, cands) if r]
         return self._nms(hits)
 
-    def _coarse_grid(self, screen, grid, f, small_t, thr, reach=2):
+    def _coarse_grid(self, screen, grid, f, small_t, thr, reach=None):
         """Грубый отбор по сетке. Для каждого размера (1×1, 2×2, 2×4…) — все места, где этот размер целиком
         лежит на занятых клетках; вырезаем кусок экрана с допуском ±reach пикселей (в уменьшенном масштабе)
         и считаем то же TM_CCOEFF_NORMED, что matchTemplate, но одним умножением матриц для всех иконок.
         → [(сходство, x, y, индекс иконки)] в координатах уменьшенного экрана."""
         c, ox, oy = grid["cell"], grid["ox"], grid["oy"]
+        reach = COARSE_REACH if reach is None else reach
         H, W = screen.shape[:2]
         small = cv2.resize(screen, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f != 1.0 else screen
         sH, sW = small.shape[:2]
@@ -440,8 +444,8 @@ class Matcher:
                 mats[shp] = (np.array(ids), (M / nrm).T.copy())       # (dim, n)
             self._cg_key, self._cg_mats = key, mats
         cands = []
-        offs = [(dx, dy) for dy in range(-reach, reach + 1) for dx in range(-reach, reach + 1)]
         smallf = small.astype(np.float32)
+        swv = np.lib.stride_tricks.sliding_window_view
         for (th, tw, _), (ids, MT) in self._cg_mats.items():
             cw, ch = max(1, round(tw / (c * f))), max(1, round(th / (c * f)))
             anchors = [(i, j) for (i, j) in occ
@@ -451,23 +455,24 @@ class Matcher:
             P, where, spans = [], [], []
             for (i, j) in anchors:
                 ax, ay = int(round((ox + i * c) * f)), int(round((oy + j * c) * f))
+                x0, y0 = max(0, ax - reach), max(0, ay - reach)
+                x1, y1 = min(sW - tw, ax + reach), min(sH - th, ay + reach)
+                if x1 < x0 or y1 < y0:
+                    continue
+                # все сдвиги ±reach одним «окном»: (сдвиги по y, по x, пиксели, каналы) без цикла в Python
+                win = swv(smallf[y0:y1 + th, x0:x1 + tw], (th, tw), axis=(0, 1))   # (ny, nx, 3, th, tw)
                 start = len(where)
-                for dx, dy in offs:
-                    x, y = ax + dx, ay + dy
-                    if x < 0 or y < 0 or x + tw > sW or y + th > sH:
-                        continue
-                    P.append(smallf[y:y + th, x:x + tw].reshape(-1, 3))
-                    where.append((x, y))
-                if len(where) > start:
-                    spans.append((start, len(where)))
+                P.append(win.transpose(0, 1, 3, 4, 2).reshape(-1, th * tw, 3))
+                where += [(x, y) for y in range(y0, y1 + 1) for x in range(x0, x1 + 1)]
+                spans.append((start, len(where)))
             if not P:
                 continue
-            P = np.stack(P)
+            P = np.concatenate(P)
             P -= P.mean(axis=1, keepdims=True)
             P = P.reshape(len(where), -1)
-            nrm = np.linalg.norm(P, axis=1, keepdims=True)
+            nrm = np.sqrt(np.einsum("ij,ij->i", P, P))[:, None]
             nrm[nrm == 0] = 1
-            S = (P / nrm) @ MT                                          # (места, иконки)
+            S = (P @ MT) / nrm                                          # (места, иконки)
             # лучшее смещение для каждой пары «клетка × иконка» (сначала отсекаем всё, что ниже порога)
             for a, k in zip(*np.where(np.maximum.reduceat(S, [a0 for a0, _ in spans], axis=0) >= thr)):
                 a0, a1 = spans[a]
