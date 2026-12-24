@@ -1263,7 +1263,8 @@ class App:
                     g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
                     if sc != 1:
                         g = cv2.resize(g, None, fx=sc, fy=sc, interpolation=cv2.INTER_CUBIC)
-                    rb = BS.read_lines(ocr_once(np.ascontiguousarray(g)))
+                    rb = BS.read_lines(ocr_once(np.ascontiguousarray(g)),
+                                       cursor=((pos[0] - x0) * sc, (pos[1] - y0) * sc))
                     if rb:
                         boss, box = rb
                         bx0, by0, bx1, by1 = (int(v / sc) for v in box)

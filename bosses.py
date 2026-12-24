@@ -90,20 +90,43 @@ def match_name(text):
     return None
 
 
-def read_lines(lines):
-    """Строки тултипа → (босс, box) или None. Название предмета — одна из верхних строк тултипа."""
+def read_lines(lines, cursor=None):
+    """Строки, распознанные вокруг курсора, → (босс, box) или None.
+    В снимке кроме подсказки предмета есть и другой текст (вкладки тайника, инвентарь, чат), поэтому
+    ищем строку-название по всему снимку, а если таких несколько — ближайшую к курсору. Рамка — строки
+    подсказки под названием (та же колонка)."""
     if not lines:
         return None
-    lines = sorted(lines, key=lambda L: min(w["y"] for w in L["words"]))
-    for L in lines[:3]:
+    best = None
+    for L in lines:
         b = match_name(L["text"])
-        if b:
-            xs0 = [w["x"] for L2 in lines for w in L2["words"]]
-            ys0 = [w["y"] for L2 in lines for w in L2["words"]]
-            xs1 = [w["x"] + w["w"] for L2 in lines for w in L2["words"]]
-            ys1 = [w["y"] + w["h"] for L2 in lines for w in L2["words"]]
-            return b, (min(xs0), min(ys0), max(xs1), max(ys1))
-    return None
+        if not b or not L.get("words"):
+            continue
+        x0 = min(w["x"] for w in L["words"])
+        y0 = min(w["y"] for w in L["words"])
+        x1 = max(w["x"] + w["w"] for w in L["words"])
+        cx = (x0 + x1) / 2
+        d = abs(cx - cursor[0]) + abs(y0 - cursor[1]) if cursor else y0
+        if best is None or d < best[0]:
+            best = (d, b, x0, y0, x1, cx)
+    if not best:
+        return None
+    _, b, x0, y0, x1, cx = best
+    hw = max(x1 - x0, 1) * 1.6 + 40                  # подсказка шире названия; берём её строки под ним
+    col = [L for L in lines if L.get("words")
+           and abs((min(w["x"] for w in L["words"]) + max(w["x"] + w["w"] for w in L["words"])) / 2 - cx) <= hw
+           and min(w["y"] for w in L["words"]) >= y0 - 2]
+    col.sort(key=lambda L: min(w["y"] for w in L["words"]))
+    ys1, xs0, xs1, last = y0, x0, x1, y0
+    for L in col:                                    # строки подряд, без больших разрывов
+        ly = min(w["y"] for w in L["words"])
+        if ly - last > 120:
+            break
+        last = max(w["y"] + w["h"] for w in L["words"])
+        ys1 = max(ys1, last)
+        xs0 = min(xs0, min(w["x"] for w in L["words"]))
+        xs1 = max(xs1, max(w["x"] + w["w"] for w in L["words"]))
+    return b, (xs0, y0, xs1, ys1)
 
 
 def label(b, db, fmt, top=3):
