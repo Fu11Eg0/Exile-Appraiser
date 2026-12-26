@@ -185,6 +185,8 @@ EN = {
     'дороже всего: {p}': 'most valuable: {p}',
     'наведи на фрагмент, ключ или линейный гем': 'hover a fragment, key or lineage gem',
     'цен нет': 'no prices',
+    'особой добычи нет — обычный лут босса': 'no special drops — regular boss loot',
+    '{n}: нет цены': '{n}: no price',
     'Авто (определит сама)': 'Auto (detects itself)',
     'Сейчас: {l}. Предметы ритуала узнаются по картинкам на любом языке; текст подсказок читается на языке клиента — для этого в Windows нужно распознавание текста этого языка (ставится вместе с языком: Параметры → Время и язык → Язык).': 'Now: {l}. Ritual items are recognised by pictures in any language; tooltip text is read in the client language — Windows needs text recognition for that language (installed with the language: Settings → Time & language → Language).',
     'Для тайского распознавания текста в Windows нет: читаются только английские названия предметов.': 'Windows has no Thai text recognition: only English item names are read.',

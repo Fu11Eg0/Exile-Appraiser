@@ -1,5 +1,5 @@
 {
- "source": "Exiled Exchange 2 (MIT) — github.com/Kvan7/Exiled-Exchange-2; дополнения — poe2db.tw",
+ "source": "Exiled Exchange 2 (MIT) — github.com/Kvan7/Exiled-Exchange-2; дополнения — poe2db.tw, conquestcapped.com",
  "bosses": [
   {
    "name": "Arbiter of Ash",
@@ -114,9 +114,10 @@
   },
   {
    "name": "Medved, the Fallen Seer",
-   "where_ru": "босс Medved (место уточняется)",
-   "where_en": "boss Medved (location to be confirmed)",
+   "where_ru": "Экспедиция: Sprawling Jungle (Medved's Saga)",
+   "where_en": "Expedition: Sprawling Jungle (Medved's Saga)",
    "entry": [
+    "Medved's Saga",
     "Vorana's Siege"
    ],
    "drops": [
@@ -125,14 +126,15 @@
   },
   {
    "name": "Olroth, Origin of the Fall",
-   "where_ru": "Экспедиция",
-   "where_en": "Expedition",
+   "where_ru": "Экспедиция: Obscure Island (Olroth's Saga)",
+   "where_en": "Expedition: Obscure Island (Olroth's Saga)",
    "entry": [
     "Runic Splinter",
     "Olroth's Reliquary Key",
     "Uhtred's Augury",
     "Uhtred's Exodus",
-    "Uhtred's Omen"
+    "Uhtred's Omen",
+    "Olroth's Saga"
    ],
    "drops": [
     "Uhtred's Augury",
@@ -143,7 +145,8 @@
     "Keeper of the Arc",
     "Svalinn",
     "Heroic Tragedy",
-    "Olroth's Resolve"
+    "Olroth's Resolve",
+    "Shattered Triskelion"
    ]
   },
   {
@@ -204,6 +207,17 @@
    ]
   },
   {
+   "name": "Uhtred, the Stardrinker",
+   "where_ru": "Экспедиция: Secluded Temple (Uhtred's Saga)",
+   "where_en": "Expedition: Secluded Temple (Uhtred's Saga)",
+   "entry": [
+    "Uhtred's Saga"
+   ],
+   "drops": [
+    "Drained Mana Rune"
+   ]
+  },
+  {
    "name": "Varloch / Avelyne",
    "where_ru": "боссы-аномалии на карте Derelict Mansion",
    "where_en": "Anomaly bosses in Derelict Mansion",
@@ -217,6 +231,15 @@
     "Rigwald's Ferocity",
     "Ailith's Chimes"
    ]
+  },
+  {
+   "name": "Vorana, Last to Fall",
+   "where_ru": "Экспедиция: Mournful Cliffside (Vorana's Saga)",
+   "where_en": "Expedition: Mournful Cliffside (Vorana's Saga)",
+   "entry": [
+    "Vorana's Saga"
+   ],
+   "drops": []
   },
   {
    "name": "Xesht, We That Are One",

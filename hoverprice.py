@@ -58,3 +58,27 @@ def read(lines, index):
         if e:
             return e, count, True
     return None, count, is_tip
+
+
+def guess_name(lines):
+    """Название вещи, которой нет в ценах: верхняя строка тултипа над строкой «Cost … Tribute» / «Requires»."""
+    if not lines:
+        return None
+    lines = sorted(lines, key=lambda L: min(w["y"] for w in L["words"]))
+    anchor = next((L for L in lines if re.search(r"tribute|requires|item\s*level", L["text"], re.I)), None)
+    if anchor is None:
+        return None
+    ax0 = min(w["x"] for w in anchor["words"])
+    ax1 = max(w["x"] + w["w"] for w in anchor["words"])
+    acx, ay = (ax0 + ax1) / 2, min(w["y"] for w in anchor["words"])
+    col = [L for L in lines if min(w["y"] for w in L["words"]) < ay
+           and abs((min(w["x"] for w in L["words"]) + max(w["x"] + w["w"] for w in L["words"])) / 2 - acx) < 220]
+    # строки тултипа идут подряд — берём верхнюю из непрерывного блока над якорем
+    top, last = None, ay
+    for L in sorted(col, key=lambda L: -min(w["y"] for w in L["words"])):
+        y = min(w["y"] for w in L["words"])
+        if last - y > 90:
+            break
+        top, last = L, y
+    t = (top or {}).get("text", "").strip()
+    return t if 3 <= len(t) <= 40 and re.search(r"[A-Za-zА-Яа-я]{3}", t) else None

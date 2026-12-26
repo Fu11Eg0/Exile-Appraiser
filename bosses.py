@@ -135,7 +135,7 @@ def label(b, db, fmt, top=3):
     items = [(n, v, ok) for n, v, ok in priced(b, db) if v is not None]
     head = f"{b['name']} · {where(b)}"
     if not items:
-        return [("mid", head)]
+        return [("mid", head), ("trash", tr("особой добычи нет — обычный лут босса"))]
     best = items[0][1]
     items = [items[0]] + [t for t in items[1:] if t[1] >= min(best * 0.05, 0.5)]     # мелочь рядом с дорогим не нужна
     if not items[0][2]:

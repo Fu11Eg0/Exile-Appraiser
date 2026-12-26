@@ -17,7 +17,8 @@ BOSSES = {
     "Arbiter of Ash (2)": ("Arbiter of Ash", "пинакл: фрагменты Calamity / Crisis", "pinnacle: Calamity / Crisis fragments"),
     "Trailmaster": ("The Trialmaster", "Испытание хаоса (Ultimatum): Fates", "Trial of Chaos (Ultimatum): Fates"),
     "Abyss kulemak": ("Kulemak", "Бездна: Kulemak's Invitation", "Abyss: Kulemak's Invitation"),
-    "Expedition": ("Olroth, Origin of the Fall", "Экспедиция", "Expedition"),
+    "Expedition": ("Olroth, Origin of the Fall", "Экспедиция: Obscure Island (Olroth's Saga)",
+                   "Expedition: Obscure Island (Olroth's Saga)"),
     "Breach": ("Xesht, We That Are One", "Разлом: Breachlord Sac", "Breach: Breachlord Sac"),
     "Ritual - King in the Mists": ("The King in the Mists", "Ритуал: An Audience with the King",
                                    "Ritual: An Audience with the King"),
@@ -39,7 +40,8 @@ BOSSES = {
     "Varloch and Avelyne Lineage Gems": ("Varloch / Avelyne", "боссы-аномалии на карте Derelict Mansion",
                                          "Anomaly bosses in Derelict Mansion"),
     "Ytzara Lineage Gems": ("Ytzara / Maztli", "Sealed Vault (Idol of Estazunti)", "Sealed Vault (Idol of Estazunti)"),
-    "Olroth Lineage Gems": ("Olroth, Origin of the Fall", "Экспедиция", "Expedition"),
+    "Olroth Lineage Gems": ("Olroth, Origin of the Fall", "Экспедиция: Obscure Island (Olroth's Saga)",
+                            "Expedition: Obscure Island (Olroth's Saga)"),
     "Xesht Lineage Gems": ("Xesht, We That Are One", "Разлом: Breachlord Sac", "Breach: Breachlord Sac"),
 }
 
@@ -52,9 +54,21 @@ EXTRA = {
     "Zarokh, the Temporal": ["Zarokh's Refrain", "Zarokh's Revolt"],
     "Ytzara / Maztli": ["Tacati's Ire"],
 }
-NEW = [{"name": "Medved, the Fallen Seer", "where_ru": "босс Medved (место уточняется)",
-        "where_en": "boss Medved (location to be confirmed)", "entry": ["Vorana's Siege"],
-        "drops": ["Vorana's Siege"]}]
+# Экспедиция (conquestcapped.com, гайд по Olroth): саги вызывают босса в следующем регионе логбука.
+# Olroth — гарантированный уник из списка + Shattered Triskelion; у остальных особой добычи почти нет.
+EXTRA_ENTRY = {"Olroth, Origin of the Fall": ["Olroth's Saga"]}
+EXTRA_DROPS = {"Olroth, Origin of the Fall": ["Olrovasara", "Keeper of the Arc", "Svalinn", "Heroic Tragedy",
+                                              "Olroth's Resolve", "Shattered Triskelion"]}
+NEW = [
+    {"name": "Medved, the Fallen Seer", "where_ru": "Экспедиция: Sprawling Jungle (Medved's Saga)",
+     "where_en": "Expedition: Sprawling Jungle (Medved's Saga)", "entry": ["Medved's Saga", "Vorana's Siege"],
+     "drops": ["Vorana's Siege"]},
+    {"name": "Vorana, Last to Fall", "where_ru": "Экспедиция: Mournful Cliffside (Vorana's Saga)",
+     "where_en": "Expedition: Mournful Cliffside (Vorana's Saga)", "entry": ["Vorana's Saga"], "drops": []},
+    {"name": "Uhtred, the Stardrinker", "where_ru": "Экспедиция: Secluded Temple (Uhtred's Saga)",
+     "where_en": "Expedition: Secluded Temple (Uhtred's Saga)", "entry": ["Uhtred's Saga"],
+     "drops": ["Drained Mana Rune"]},
+]
 
 
 def name(ref):
@@ -125,9 +139,13 @@ def main():
             for k in ("entry", "drops"):
                 if g not in m[k]:
                     m[k].append(g)
+    for boss, names in EXTRA_ENTRY.items():
+        merged[boss]["entry"] += [n for n in names if n not in merged[boss]["entry"]]
+    for boss, names in EXTRA_DROPS.items():
+        merged[boss]["drops"] += [n for n in names if n not in merged[boss]["drops"]]
     for b in NEW:
         merged.setdefault(b["name"], b)
-    out = {"source": "Exiled Exchange 2 (MIT) — github.com/Kvan7/Exiled-Exchange-2; дополнения — poe2db.tw",
+    out = {"source": "Exiled Exchange 2 (MIT) — github.com/Kvan7/Exiled-Exchange-2; дополнения — poe2db.tw, conquestcapped.com",
            "bosses": sorted(merged.values(), key=lambda b: b["name"])}
     OUT.write_text(json.dumps(out, ensure_ascii=False, indent=1), "utf-8")
     print(f"{OUT.name}: боссов {len(out['bosses'])}")

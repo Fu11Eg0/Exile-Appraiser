@@ -119,6 +119,40 @@ def composite(rgba, size, bg):
     return out.astype(np.uint8)
 
 
+def tint(bgr, mask=None):
+    """Оттенок ярких цветных пикселей (искры, свечение): вектор (cos, sin) среднего тона, вес — насыщенность."""
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV).astype(np.float32)
+    h, sat, val = hsv[..., 0] * (2 * np.pi / 180), hsv[..., 1], hsv[..., 2]
+    sel = (sat > 90) & (val > 70)
+    if mask is not None:
+        sel &= mask
+    if sel.sum() < 6:
+        return None
+    w = sat[sel]
+    return np.array([(np.cos(h[sel]) * w).sum(), (np.sin(h[sel]) * w).sum()]) / w.sum()
+
+
+def tint_pick(patch_bgr, ta, tb):
+    """Какой из двух похожих шаблонов ближе по оттенку: 0 — первый, 1 — второй, None — не понять."""
+    if patch_bgr is None or patch_bgr.size == 0:
+        return None
+    hh, ww = patch_bgr.shape[:2]
+    sig = tint(patch_bgr)
+    if sig is None:
+        return None
+    ds = []
+    for t in (ta, tb):
+        r = cv2.resize(t.rgba, (ww, hh), interpolation=cv2.INTER_AREA)
+        ts = tint(r[..., :3], r[..., 3] > 60)
+        if ts is None:
+            return None
+        ds.append(float(np.linalg.norm(sig - ts)))
+    a, b = ds
+    if abs(a - b) > 0.15 and max(a, b) > 1.6 * min(a, b):
+        return 0 if a < b else 1
+    return None
+
+
 class Template:
     __slots__ = ("entry", "rgba", "cw", "ch")
 
@@ -782,11 +816,21 @@ class Matcher:
             if i1 not in own and s1 > own_score + 0.01:   # другой кандидат явно похожее
                 h["entry"], h["score"] = self.templates[i1].entry, s1
             if i2 is not None and s1 - s2 < margin and self.templates[i2].entry is not h["entry"]:
-                h["alt"] = self.templates[i2].entry   # почти одинаково похожи — покажем оба
+                # картинка почти одна, но у оменов разный цвет искр (Resurgence — бирюзовые,
+                # Sinistral Erasure — фиолетовые): решаем по оттенку, иначе честно показываем оба
+                n = int(round(c))
+                patch_full = screen[max(0, y):y + n, max(0, x):x + n]
+                ia = next((i for i in cand if self.templates[i].entry is h["entry"]), i1)
+                pick = tint_pick(patch_full, self.templates[ia], self.templates[i2])
+                if pick == 1:
+                    h["entry"] = self.templates[i2].entry
+                elif pick is None:
+                    h["alt"] = self.templates[i2].entry   # почти одинаково похожи — покажем оба
         return hits
 
     def find_occluded(self, screen, grid, hits, thr_tiles=0.74, thr_plain=0.35, budget=None):
         """Ищет предметы в занятых клетках, которые обычный поиск пропустил."""
+        t_start = time.time()                         # предел времени — на весь этап, вместе с отбором
         c, ox, oy = grid["cell"], grid["ox"], grid["oy"]
         H, W = screen.shape[:2]
         cols = [i for i in range(-3, int(W / c) + 3) if ox + i * c >= -2 and ox + (i + 1) * c <= W + 2]
@@ -854,9 +898,9 @@ class Matcher:
             if (idx, i, j) not in seen:
                 seen.add((idx, i, j))
                 order.append((idx, i, j))
-        t_end = time.time() + (budget if budget else 1e9)
+        t_end = t_start + (budget if budget else 1e9)
         for n_c, (idx, i, j) in enumerate(order):
-            if n_c % 16 == 0 and time.time() > t_end:
+            if n_c % 4 == 0 and time.time() > t_end:
                 break
             tpl0, mask0 = full[idx], masks[idx]
             h, w = tpl0.shape[:2]

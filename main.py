@@ -904,7 +904,9 @@ class App:
     def _cell_diff(self, a, b, mask=None):
         """Насколько изменилась САМАЯ изменившаяся клетка сетки (средняя разница внутри клетки).
         Раньше брали среднее по всей области — и если после реролла сменились один-два предмета,
-        их изменение «растворялось» в большой неизменной площади, пересканирование не наступало."""
+        их изменение «растворялось» в большой неизменной площади, пересканирование не наступало.
+        Не считаются изменением (видео 26.12.2026): курсор, который просто водят по окну, и строки
+        чата поверх нижних клеток — они меняют тонкую полоску клетки, а смена предмета — почти всю."""
         import numpy as np
         geom = getattr(self, "_grid_geom", None)
         if a is None or b is None or a.shape != b.shape:
@@ -916,6 +918,11 @@ class App:
         d = np.abs(a - b).astype(np.float32)
         m = mask if mask is not None else np.ones(d.shape, bool)
         H, W = d.shape
+        cur = self._cursor_in_frame()
+        if cur:                                     # курсор (~32×48 px при 1080p) — его след не считаем
+            s_ = c / 52.66
+            cx0, cy0 = (cur[0] - 10 * s_) * k, (cur[1] - 10 * s_) * k
+            cx1, cy1 = (cur[0] + 44 * s_) * k, (cur[1] + 56 * s_) * k
         worst = 0.0
         for j in range(10):
             y0, y1 = int((gy + j * c) * k) + 1, int((gy + (j + 1) * c) * k) - 1
@@ -925,13 +932,63 @@ class App:
                 x0, x1 = int((gx + i * c) * k) + 1, int((gx + (i + 1) * c) * k) - 1
                 if x0 < 0 or x1 > W or x1 <= x0:
                     continue
+                if cur and x0 < cx1 and x1 > cx0 and y0 < cy1 and y1 > cy0:
+                    continue
                 mm = m[y0:y1, x0:x1]
                 if mm.sum() < mm.size * 0.25:       # клетка почти целиком под нашей рамкой/ценником
                     continue
-                v = float(d[y0:y1, x0:x1][mm].mean())
-                if v > worst:
-                    worst = v
+                cd = d[y0:y1, x0:x1]
+                v = float(cd[mm].mean())
+                if v <= worst:
+                    continue
+                if v >= 3.0 and float((cd.mean(axis=1) > 8).mean()) < 0.7:
+                    continue                        # поменялась только полоска клетки — строка чата или след курсора
+                worst = v
         return worst
+
+    def _cursor_in_frame(self):
+        """Курсор в координатах снимка окна ритуала (или None)."""
+        reg = self.cfg.get("region")
+        if not reg or sys.platform != "win32":
+            return None
+        try:
+            class PT(ctypes.Structure):
+                _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+            pt = PT()
+            if not ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+                return None
+            return pt.x - reg[0], pt.y - reg[1]
+        except Exception:
+            return None
+
+    def _cursor_over_item(self, small):
+        """Курсор над ПРЕДМЕТОМ в сетке — тогда игра показывает подсказку и закрывает ею часть окна.
+        Над пустыми клетками подсказки нет — раньше скан ждал, пока курсор уйдёт со всей сетки,
+        а курсор часто так и лежит посреди пустого окна (видео 26.12.2026)."""
+        geom = getattr(self, "_grid_geom", None)
+        cur = self._cursor_in_frame()
+        if not geom or not cur or small is None:
+            return self._cursor_over_region()
+        gx, gy, c = geom
+        i, j = int((cur[0] - gx) // c), int((cur[1] - gy) // c)
+        if not (0 <= i < 12 and 0 <= j < 10):
+            return False
+        k = 0.25
+        y0, y1 = int((gy + j * c) * k) + 1, int((gy + (j + 1) * c) * k) - 1
+        x0, x1 = int((gx + i * c) * k) + 1, int((gx + (i + 1) * c) * k) - 1
+        cell = small[max(0, y0):y1, max(0, x0):x1].astype("float32")
+        if cell.size == 0:
+            return True
+        import numpy as np
+        # сам курсор в клетке тоже «пёстрый» — его прямоугольник не смотрим
+        s_ = c / 52.66
+        keep = np.ones(cell.shape, bool)
+        cy0 = int((cur[1] - 10 * s_) * k) - max(0, y0)
+        cx0 = int((cur[0] - 10 * s_) * k) - max(0, x0)
+        keep[max(0, cy0):max(0, cy0 + int(66 * s_ * k)), max(0, cx0):max(0, cx0 + int(54 * s_ * k))] = False
+        rest = cell[keep] if keep.mean() >= 0.15 else cell[:3, :3].ravel()
+        # у предмета фон клетки цветной и картинка пёстрая, пустая клетка — тёмная и ровная
+        return float(rest.mean()) > 12.0 or float(rest.std()) > 8.0
 
     def _compare_mask(self, shape):
         """Где сравнивать кадры, чтобы заметить реролл/покупку: только клетки сетки 12×10.
@@ -1093,12 +1150,15 @@ class App:
                 sc = 1.5 if H <= 1200 else 1.0
                 if sc != 1:
                     g = cv2.resize(g, None, fx=sc, fy=sc, interpolation=cv2.INTER_CUBIC)
-                entry, count, is_tip = HP.read(win_ocr_lines(np.ascontiguousarray(g)), index)
+                lines_ = win_ocr_lines(np.ascontiguousarray(g))
+                entry, count, is_tip = HP.read(lines_, index)
                 if entry is None and not is_tip:
                     continue                               # тултипа нет (ещё не появился)
-                log.info("[наведение] клетка %d,%d: %s%s", i, j, entry["name"] if entry else "нет в базе цен",
+                name = None if entry else HP.guess_name(lines_)
+                log.info("[наведение] клетка %d,%d: %s%s", i, j,
+                         entry["name"] if entry else f"нет в базе цен ({name or 'название не прочитано'})",
                          f" ×{count}" if count and count > 1 else "")
-                self.q.put(("hover_item", i, j, entry, count, thumb))
+                self.q.put(("hover_item", i, j, entry, count, thumb, name))
             except Exception:
                 log.exception("Цена по наведению")
                 sct = None
@@ -1110,9 +1170,51 @@ class App:
         return {"entry": entry, "x": x, "y": y, "w": n, "h": n, "score": 1.0,
                 "count": count if count and count > 1 else None, "hover": True}
 
-    def _on_hover_item(self, i, j, entry, count, thumb):
+    def _item_block(self, small, i, j, hits):
+        """Клетки одной вещи вокруг (i, j): занятые и не принадлежащие найденным вещам, не больше 2×4.
+        Нужна, чтобы «нет цены» встал на всю вещь (щит 2×3), а не на одну клетку под курсором."""
+        gx, gy, c = self._grid_geom
+        k = 0.25
+
+        def occ(a, b):
+            if not (0 <= a < 12 and 0 <= b < 10) or small is None:
+                return False
+            x, y = gx + (a + 0.5) * c, gy + (b + 0.5) * c
+            if any(h["x"] <= x <= h["x"] + h["w"] and h["y"] <= y <= h["y"] + h["h"] for h in hits):
+                return False
+            y0, y1 = int((gy + b * c) * k) + 1, int((gy + (b + 1) * c) * k) - 1
+            x0, x1 = int((gx + a * c) * k) + 1, int((gx + (a + 1) * c) * k) - 1
+            cell = small[max(0, y0):y1, max(0, x0):x1]
+            if cell.size == 0:
+                return False
+            return float(cell.mean()) > 12.0 or float(cell.std()) > 8.0     # пустая клетка — тёмная и ровная
+        seen, todo = {(i, j)}, [(i, j)]
+        while todo:
+            a, b = todo.pop()
+            for na, nb in ((a + 1, b), (a - 1, b), (a, b + 1), (a, b - 1)):
+                if (na, nb) in seen or not occ(na, nb):
+                    continue
+                if max(abs(na - i) + 1, max(x for x, _ in seen | {(na, nb)}) - min(x for x, _ in seen | {(na, nb)}) + 1) > 2:
+                    continue
+                if max(y for _, y in seen | {(na, nb)}) - min(y for _, y in seen | {(na, nb)}) + 1 > 4:
+                    continue
+                seen.add((na, nb))
+                todo.append((na, nb))
+        a0, a1 = min(a for a, _ in seen), max(a for a, _ in seen)
+        b0, b1 = min(b for _, b in seen), max(b for _, b in seen)
+        return (int(round(gx + a0 * c)), int(round(gy + b0 * c)),
+                int(round((a1 - a0 + 1) * c)), int(round((b1 - b0 + 1) * c)))
+
+    def _noprice_result(self, box, name):
+        x, y, w, h = box
+        text = tr("{n}: нет цены").format(n=name) if name else tr("нет цены")
+        return {"x": x, "y": y, "w": w, "h": h, "score": 1.0, "name": name or "—", "value": 0.0,
+                "tier": "trash", "text": text, "trend": None, "lowconf": False, "defer": False,
+                "mythic": False, "silver": True}
+
+    def _on_hover_item(self, i, j, entry, count, thumb, name=None):
         extra = self.__dict__.setdefault("_hover_extra", {})
-        extra[(i, j)] = (entry, count, thumb)
+        extra[(i, j)] = (entry, count, thumb, name)
         if not self.shown_hits or not self._last_show_args:
             return
         gx, gy, c = self._grid_geom
@@ -1124,10 +1226,8 @@ class App:
         if entry:
             new, _, _ = self._price([self._hover_hit(i, j, entry, count)])
         else:                                              # тултип есть, но такой вещи нет в ценах (редкая и т.п.)
-            n = int(round(c))
-            new = [{"x": int(round(gx + i * c)), "y": int(round(gy + j * c)), "w": n, "h": n, "score": 1.0,
-                    "name": "—", "value": 0.0, "tier": "trash", "text": tr("нет цены"), "trend": None,
-                    "lowconf": False, "defer": False, "mythic": False, "silver": True}]
+            box = self._item_block(self.last_frame, i, j, [r for r in keep if r.get("name") != "—"])
+            new = [self._noprice_result(box, name)]
         self._show(keep + new, self._last_show_args[2], "hover")
 
     def _merge_hover(self, frame, hits):
@@ -1139,7 +1239,8 @@ class App:
             return hits
         gx, gy, c = self._grid_geom
         n = int(round(c))
-        for (i, j), (entry, count, thumb) in list(extra.items()):
+        small = self._small(frame)
+        for (i, j), (entry, count, thumb, name) in list(extra.items()):
             x, y = int(round(gx + i * c)), int(round(gy + j * c))
             cell = frame[y:y + n, x:x + n]
             if cell.shape != thumb.shape or float(np.abs(cell.astype(np.int16) - thumb.astype(np.int16)).mean()) > 18:
@@ -1152,7 +1253,7 @@ class App:
                 # по картинке, — ошибка (так «Chaos Orb 1c–2.7 div» встал на чужую стопку). Ставим «нет цены».
                 if cover and all(h["w"] <= n * 1.4 and h["h"] <= n * 1.4 for h in cover):
                     hits = [h for h in hits if h not in cover]
-                self._hover_noprice.append((x, y, n))
+                self._hover_noprice.append((self._item_block(small, i, j, hits), name))
                 continue
             if cover and not any(h["entry"].get("ambiguous") or h.get("alt") for h in cover):
                 continue
@@ -1740,7 +1841,7 @@ class App:
                         self.need_baseline = False
                         self._scan("auto")
                 continue
-            hovering = self._cursor_over_region()
+            hovering = self._cursor_over_item(small)
             if (changed and self.shown_hits and not hovering and not self.need_baseline
                     and not getattr(self, "_stale", False)):
                 self.q.put(("stale",))
@@ -1935,10 +2036,8 @@ class App:
             if grid and hits:
                 self._remember_grid(grid, hits)
             results, total, best = self._price(hits)
-            for x, y, n in getattr(self, "_hover_noprice", []):   # по подсказке: такой вещи нет в ценах
-                results.append({"x": x, "y": y, "w": n, "h": n, "score": 1.0, "name": "—", "value": 0.0,
-                                "tier": "trash", "text": tr("нет цены"), "trend": None, "lowconf": False,
-                                "defer": False, "mythic": False, "silver": True})
+            for box, name in getattr(self, "_hover_noprice", []):   # по подсказке: такой вещи нет в ценах
+                results.append(self._noprice_result(box, name))
             for u in dunknown:          # отложенная вещь без цены на poe.ninja (например, редкая) — тоже видно
                 results.append({"x": u["x"], "y": u["y"], "w": u["w"], "h": u["h"], "score": 1.0,
                                 "name": tr("Отложенный предмет"), "value": 0.0, "tier": "trash",
