@@ -46,6 +46,7 @@ DEFAULT_HOTKEYS = {
     "quit":     None,
     "debug":    None,
     "copy":     None,            # точная проверка через Ctrl+C (по желанию; по умолчанию не назначена)
+    "stash":    hk([], 0x78, "F9"),   # меню поиска табличек в тайнике (F8 у игры — скриншот)
 }
 # Старые клавиши по умолчанию (до 1.5.1): кто их не менял — переезжает на новые
 OLD_DEFAULT_HOTKEYS = {
@@ -289,8 +290,10 @@ class App:
         self.need_baseline = False
         self.empty_streak = 0
 
-        log.info("Оверлей %s скриншотов", "исключён из" if self.overlay.capture_safe
-                 else "попадает на (старая Windows) — перед сканом будет прятаться на миг")
+        log.info("Оверлей: %s", "не попадает на запись и скриншоты" if self.overlay.capture_safe
+                 else ("виден на записи (включено «Показывать оверлей на записи и в стриме») — перед сканом прячется на миг"
+                       if self.cfg.get("show_on_capture") else
+                       "Windows не умеет прятать его от записи — перед сканом прячется на миг"))
         if sys.platform == "win32":                 # автозапуск под старым именем программы → под новым
             import dashboard as _dash
             threading.Thread(target=_dash.migrate_autostart, args=(self.app_dir,), daemon=True).start()
@@ -619,7 +622,11 @@ class App:
                             and not getattr(self, "exp_shown", False):
                         self.overlay.hide()
                     self.tab_shown = False
+                elif kind == "stash":
+                    self._stash_menu()
                 elif kind == "hide":
+                    if getattr(self, "_stash", None) and self._stash.shown:
+                        self._stash.close()
                     if getattr(self, "exp_shown", False) and not self.shown_hits:
                         self._exp_hide(user=True)
                     else:
@@ -1460,6 +1467,34 @@ class App:
             lines.append(("trash", tr("{n}: цены нет").format(n=names[0] if names else "?"), True, "none"))
         return lines
 
+    # ---------- поиск табличек в тайнике ----------
+    def _stash_menu(self):
+        import stashsearch
+        import gamelang
+        if getattr(self, "_stash", None) is None:
+            self._stash = stashsearch.Menu(self.root, self._stash_pick)
+        lang = gamelang.current()
+        self._stash.warn = None if lang in (None, "en") else \
+            tr("Строки поиска английские — в клиенте на другом языке тайник их не найдёт")
+        self._stash.toggle()
+
+    def _stash_pick(self, key):
+        import stashsearch
+
+        def run():
+            text = stashsearch.text_for(key)
+            try:
+                ok = stashsearch.type_search(text)
+            except Exception:
+                log.exception("Поиск в тайнике не вписался")
+                ok = False
+            name = next((n for k, n, _p, _s in stashsearch.PRESETS if k == key), key)
+            log.info("Поиск в тайнике: %s → %s", name, "вписан" if ok else "не вышло")
+            if not ok:
+                self.q.put(("msg", tr("Не получилось вписать поиск — открой игру и тайник и попробуй ещё раз"),
+                            "#FF5050", 5))
+        threading.Thread(target=run, daemon=True).start()
+
     def _copy_show(self, lines):
         import ctypes
 
@@ -2012,6 +2047,19 @@ class App:
                                                        budget=0.25 if source == "auto" else None)
                     lap("закрытые")
                     hits = self.matcher.refine_small(frame, hits, grid)  # похожие омены / свитки
+                    # омены одной картинки различаются только мерцающими искрами: ещё пара взглядов
+                    for _ in range(5):
+                        if not any(h.get("_tint") and h.get("alt") for h in hits):
+                            break
+                        time.sleep(0.1)
+                        try:
+                            more, _sh = self._grab_clean()
+                        except Exception:
+                            break
+                        if more.shape != frame.shape or not self.matcher.retint(more, hits):
+                            break
+                    for h in hits:
+                        h.pop("_tint", None)
                     lap("уточнение")
                     hits += self.matcher.find_leftovers(frame, grid, hits)  # добор: красный фон, блёклые, кольца/амулеты
                     lap("добор")

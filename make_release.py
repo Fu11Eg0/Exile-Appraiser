@@ -11,6 +11,8 @@
 скачать новую версию вручную (их программа доверяет только старому ключу).
 """
 import base64
+import json
+import time
 import re
 import sys
 import zipfile
@@ -184,6 +186,49 @@ def _run(args, check=True, capture=True):
     return (r.stdout or "").strip()
 
 
+def _run_retry(args, tries=5):
+    """Сеть до GitHub иногда обрывается (таймаут) — повторяем несколько раз с паузой."""
+    for i in range(tries):
+        try:
+            return _run(args)
+        except RuntimeError as e:
+            if i == tries - 1:
+                raise
+            print(f"\n   связь с GitHub оборвалась, повтор через {10 * (i + 1)} c… ({str(e)[:80]})")
+            time.sleep(10 * (i + 1))
+
+
+def _sign_and_attach(gh, repo, tag, setup, key):
+    tmp = DIST / "_setup"
+    tmp.mkdir(parents=True, exist_ok=True)
+    print(f"Скачиваю {setup}…")
+    _run_retry([gh, "release", "download", tag, "--repo", repo, "--pattern", setup, "--dir", str(tmp), "--clobber"])
+    data = (tmp / setup).read_bytes()
+    setup_sig = DIST / (setup + ".sig")
+    setup_sig.write_text(base64.b64encode(key.sign(data)).decode() + "\n")
+    print("Подписал, загружаю подпись…")
+    _run_retry([gh, "release", "upload", tag, str(setup_sig), "--repo", repo, "--clobber"])
+    _legacy_copy(gh, repo, tag, setup, tmp / setup, setup_sig)
+    (tmp / setup).unlink()
+
+
+def finish():
+    """Если release.bat оборвался после «GitHub собирает установщик… готово»:
+    скачать установщик из релиза, подписать, прикрепить подпись и копию под старым именем."""
+    version = sys.argv[2] if len(sys.argv) > 2 else (APP_DIR / "VERSION").read_text("utf-8").strip()
+    gh = _gh_path()
+    repo = (APP_DIR / "update_repo.txt").read_text("utf-8").strip()
+    tag, setup = f"v{version}", f"ExileAppraiser-Setup-{version}.exe"
+    names = [a["name"] for a in json.loads(_run_retry([gh, "api", f"repos/{repo}/releases/tags/{tag}"])).get("assets", [])]
+    if setup not in names:
+        sys.exit(f"В релизе {tag} ещё нет {setup} — GitHub его собирает. Подожди пару минут и запусти снова.")
+    key = _load_key()
+    _sign_and_attach(gh, repo, tag, setup, key)
+    print("=" * 60)
+    print(f"ГОТОВО: релиз {tag} подписан. Установленные программы предложат обновиться сами.")
+    print("=" * 60)
+
+
 def _ask(text, default=""):
     v = input(text).strip()
     return v or default
@@ -309,15 +354,7 @@ def publish():
         if time.time() - t0 > 20 * 60:
             sys.exit("\nУстановщик не появился за 20 минут. Позже запусти release_3_sign_setup.bat.")
     print(" готово")
-    tmp = DIST / "_setup"
-    tmp.mkdir(parents=True, exist_ok=True)
-    _run([gh, "release", "download", tag, "--repo", repo, "--pattern", setup, "--dir", str(tmp), "--clobber"])
-    data = (tmp / setup).read_bytes()
-    setup_sig = DIST / (setup + ".sig")
-    setup_sig.write_text(base64.b64encode(key.sign(data)).decode() + "\n")
-    _run([gh, "release", "upload", tag, str(setup_sig), "--repo", repo, "--clobber"])
-    _legacy_copy(gh, repo, tag, setup, tmp / setup, setup_sig)
-    (tmp / setup).unlink()
+    _sign_and_attach(gh, repo, tag, setup, key)
     print(line)
     print(f"ГОТОВО: релиз {tag} опубликован и подписан.")
     print(f"   https://github.com/{repo}/releases/tag/{tag}")
@@ -359,4 +396,4 @@ def legacy():
 
 
 if __name__ == "__main__":
-    {"keygen": keygen, "build": build, "sign-setup": sign_setup, "publish": publish, "legacy": legacy}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: print(__doc__))()
+    {"keygen": keygen, "build": build, "sign-setup": sign_setup, "publish": publish, "legacy": legacy, "finish": finish}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: print(__doc__))()

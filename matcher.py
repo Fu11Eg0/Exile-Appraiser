@@ -815,7 +815,9 @@ class Matcher:
             own_score = max((sc for sc, i in scored if i in own), default=0.0)
             if i1 not in own and s1 > own_score + 0.01:   # другой кандидат явно похожее
                 h["entry"], h["score"] = self.templates[i1].entry, s1
-            if i2 is not None and s1 - s2 < margin and self.templates[i2].entry is not h["entry"]:
+            pair = i2 is not None and self._tint_pair(i1, i2)
+            # пары «та же картинка, другой цвет» по форме почти не различить — решает только цвет
+            if i2 is not None and s1 - s2 < (0.08 if pair else margin) and self.templates[i2].entry is not h["entry"]:
                 # картинка почти одна, но у оменов разный цвет искр (Resurgence — бирюзовые,
                 # Sinistral Erasure — фиолетовые): решаем по оттенку, иначе честно показываем оба
                 n = int(round(c))
@@ -826,7 +828,52 @@ class Matcher:
                     h["entry"] = self.templates[i2].entry
                 elif pick is None:
                     h["alt"] = self.templates[i2].entry   # почти одинаково похожи — покажем оба
+                    if pair:                              # искры могут вспыхнуть в следующем кадре
+                        g = cv2.cvtColor(patch_full, cv2.COLOR_BGR2GRAY).astype(np.float32)
+                        g -= g.mean()
+                        nr = np.linalg.norm(g)
+                        if nr and patch_full.shape[:2] == (n, n):
+                            h["_tint"] = (ia, i2, x, y, n, g / nr)
         return hits
+
+    def _tint_pair(self, ia, ib):
+        """Шаблоны одной картинки, но разного цвета искр (омены Resurgence / Sinistral Erasure)?"""
+        key = (min(ia, ib), max(ia, ib))
+        cache = self.__dict__.setdefault("_tint_cache", {})
+        if key not in cache:
+            ts = []
+            for i in key:
+                r = self.templates[i].rgba
+                ts.append(tint(r[..., :3], r[..., 3] > 60))
+            cache[key] = ts[0] is not None and ts[1] is not None and float(np.linalg.norm(ts[0] - ts[1])) > 0.5
+        return cache[key]
+
+    def retint(self, screen, hits):
+        """Искры у оменов мерцают — в одном кадре их может не быть. Смотрим на новый кадр:
+        решилось по цвету — убираем «или». Возвращает, сколько ещё осталось нерешённых."""
+        left = 0
+        for h in hits:
+            t = h.get("_tint")
+            if not t or not h.get("alt"):
+                continue
+            ia, ib, x, y, n, ref = t
+            patch = screen[max(0, y):y + n, max(0, x):x + n]
+            if patch.shape[:2] != (n, n):
+                left += 1
+                continue
+            g = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY).astype(np.float32)
+            g -= g.mean()
+            nr = np.linalg.norm(g)
+            if not nr or float((g / nr * ref).sum()) < 0.85:     # в клетке уже другое (реролл) — не трогаем
+                continue
+            pick = tint_pick(patch, self.templates[ia], self.templates[ib])
+            if pick is None:
+                left += 1
+                continue
+            h["entry"] = self.templates[ia if pick == 0 else ib].entry
+            h.pop("alt", None)
+            h.pop("_tint", None)
+        return left
 
     def find_occluded(self, screen, grid, hits, thr_tiles=0.74, thr_plain=0.35, budget=None):
         """Ищет предметы в занятых клетках, которые обычный поиск пропустил."""

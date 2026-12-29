@@ -104,6 +104,21 @@ _PROPS = [("iir", r"item\s*rarity"), ("pack", r"pack\s*size"), ("mrar", r"monste
           ("revives", r"revives\s*available")]
 
 
+# Больше этого в сводке карты не бывает; если вышло больше — распознавание прочитало «%» как цифру
+# («+44%» → «444», «+16%» → «160», «+89%» → «894»).
+_PROP_MAX = {"iir": 250, "pack": 150, "mrar": 200, "meff": 100, "drop": 300, "revives": 10}
+
+
+def _prop_value(k, digits, has_pct):
+    v = int(digits)
+    if k in ("iir", "pack", "mrar", "meff", "drop") and not has_pct and len(digits) >= 2 \
+            and (len(digits) >= 3 or v > _PROP_MAX[k]):
+        v = int(digits[:-1])               # знака «%» нет — значит, он и прочитался последней цифрой
+    while v > _PROP_MAX.get(k, 10 ** 6) and v >= 10:
+        v //= 10
+    return v
+
+
 def parse(lines):
     """Строки тултипа → {'tier', 'iir', 'pack', 'mrar', 'meff', 'drop', 'revives', 'mods', 'corrupted', 'rarity'}
     или None, если это не карта."""
@@ -120,9 +135,9 @@ def parse(lines):
     for k, rx in _PROPS:
         info[k] = 0
         for L in lines:
-            mm = re.search(rx + r"\W{0,4}\+?(\d+)", L, re.I)
+            mm = re.search(rx + r"\W{0,4}\+?(\d+)(\s*%)?", L, re.I)
             if mm:
-                info[k] = int(mm.group(1))
+                info[k] = _prop_value(k, mm.group(1), bool(mm.group(2)))
                 break
     # моды — синие строки после сводки (последняя строка с «:» — Waystone Drop Chance и т.п.)
     # и до «Can be used in a Map Device» / «Corrupted». Item Level игра без Alt не показывает.
