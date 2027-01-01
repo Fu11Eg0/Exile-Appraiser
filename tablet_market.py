@@ -55,6 +55,8 @@ STALE_DAYS = 3                             # старше — напоминае
 LISTINGS = 20                              # лотов на сочетание модов
 LISTINGS_RICH = 40                         # …на дорогое сочетание (от 0.3 div) — там цена скачет сильнее
 LISTINGS_SINGLE = 10                       # …на одиночный мод и нижнюю границу по редкости
+MULT = ("challengers", "abounding", "brimming", "collectors", "pack_size")   # моды-«множители» цены
+MULT_FACTOR = 1.7
 SINGLE_MIN = 0.2                           # div: одиночный мод дешевле — не «ценный» для оценки рарки
 MAX_AGE_DAYS = 14                          # лот старше двух недель — «забытый», в расчёт не берём
 
@@ -62,6 +64,20 @@ MAX_AGE_DAYS = 14                          # лот старше двух нед
 def key_mod(combo):
     """Главный мод сочетания — тот, чья сила влияет на цену (первый со значением)."""
     return next((k for k in combo if k not in NO_ROLL), None)
+
+
+# Главные моды каждого типа: к ним трейд собирает ещё «+ эффективность», «+ редкость монстров» и обе
+# (01.01.2027: Abyss Depths + эффективность + редкость стоили 35–44c, а в данных такого сочетания не было).
+MAIN_MODS = {
+    "Abyss": ["depths", "pit_effect", "champions", "undertaking"],
+    "Expedition": ["remnants", "ancient_fiends", "undertaking"],
+    "Delirium": ["simulacrum", "fracturing", "mirror_shards", "delirium_boss", "undertaking"],
+    "Breach": ["unstable_rares", "hiveblood", "wombgifts", "undertaking"],
+    "Ritual": ["reroll", "omens", "defer_cost", "dogma", "undertaking"],
+    "Temple": ["crystal", "unique_rare_mod", "beacon_unique", "undertaking"],
+    "Irradiated": ["undertaking", "cartographer"],
+    "Overseer": ["hoards", "boss_rarity", "boss_waystones", "undertaking"],
+}
 
 
 def queries(rules):
@@ -78,6 +94,22 @@ def queries(rules):
                         "key": key, "phrase": MODS[key] if key else "",
                         "key_stat": STAT_IDS[key] if key else "",
                         "roll_keys": {"stat." + STAT_IDS[k]: k for k in combo if k not in NO_ROLL}})
+    have = {o["id"] for o in out}
+    for ttype, mains in MAIN_MODS.items():                # главный мод + множители (эффективность, редкость)
+        if ttype not in rules:
+            continue
+        for m in mains:
+            for combo in ((m, "challengers"), (m, "abounding"), (m, "challengers", "abounding")):
+                qid = f"{ttype}|{'+'.join(combo)}"
+                if qid in have or any(k not in STAT_IDS for k in combo):
+                    continue
+                have.add(qid)
+                key = key_mod(combo)
+                out.append({"id": qid, "tablet": ttype, "type": TRADE_TYPE[ttype], "n": LISTINGS,
+                            "combo": list(combo), "stats": [STAT_IDS[k] for k in combo],
+                            "key": key, "phrase": MODS[key] if key else "",
+                            "key_stat": STAT_IDS[key] if key else "",
+                            "roll_keys": {"stat." + STAT_IDS[k]: k for k in combo if k not in NO_ROLL}})
     for ttype in rules:                                   # нижняя граница цены по редкости
         for rar in ("rare", "magic"):
             out.append({"id": f"{ttype}|@{rar}", "tablet": ttype, "type": TRADE_TYPE[ttype], "combo": [], "n": LISTINGS_SINGLE,
@@ -340,6 +372,45 @@ def evaluate(info, db, app_dir: Path):
                 best = {"lo": lo, "hi": max(lo, top[0]["hi"] * (1 + 0.5 * (k - 1))), "from": False,
                         "combo": [e["combo"][0] for e in top], "n": min(e["n"] for e in top), "roll": None,
                         "date": best["date"], "approx": True}
+    # Главный мод + «множители» (эффективность, редкость монстров, рарки, редкость предметов), а точного
+    # сочетания с ними в данных нет: по трейду каждый такой мод поднимает цену ~в 1.7 раза (Abyss: Depths
+    # 0.5 div → Depths + рарки + редкость 1.45 div; Depths + эффективность + редкость на трейде 35–44c).
+    if best is not None and best.get("combo"):
+        extra = [k for k in info.get("mods", []) if k in MULT and k not in best["combo"]]
+        if extra and not any(k in MULT for k in best["combo"]):
+            f = MULT_FACTOR ** min(2, len(extra))
+            best = dict(best, lo=best["lo"] * f, hi=best["hi"] * f, combo=list(best["combo"]) + extra[:2],
+                        approx=True)
+    return best
+
+
+def craft_potential(info, db, app_dir: Path):
+    """Синяя табличка с ценным модом — основа для крафта (регал/экзальт добавят множители).
+    → (цена div, [сочетание]) самого дорогого сочетания трейда, где есть все её главные моды; иначе None."""
+    d = load(app_dir)
+    if not d or not info.get("mods"):
+        return None
+    main = [k for k in info["mods"] if k not in MULT]
+    if not main:
+        return None
+    rates = trade_rates(d, db)
+    best = None
+    for qid, r in d["results"].items():
+        t, _, combo = qid.partition("|")
+        if t != info["type"] or not combo or combo.startswith("@"):
+            continue
+        keys = combo.split("+")
+        # регал / экзальт добавляют случайный мод — считаем только «множители», а не второй редкий главный мод
+        if not all(k in keys for k in main) or len(keys) <= len(main) or any(
+                k not in main and k not in MULT for k in keys):
+            continue
+        ps = sorted(p for p in (to_div(x[0], x[1], db, rates) for x in fresh(r.get("rows") or [], d, 4)) if p)
+        ps = [p for p, _ in drop_bait([(p, None) for p in ps])]
+        if not ps:
+            continue
+        lo = ps[1] if len(ps) >= 6 else ps[0]
+        if best is None or lo > best[0]:
+            best = (lo, keys)
     return best
 
 

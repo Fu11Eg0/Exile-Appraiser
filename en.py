@@ -643,4 +643,5 @@ EN = {
     'Поиск в тайнике: таблички и карты (круговое меню)': 'Stash search: tablets and maps (radial menu)',
     'T15+ · карты 95%+ · эфф. 24%+': 'T15+ · waystones 95%+ · eff. 24%+',
     'эфф. 10%+ · монстры 15%+': 'eff. 10%+ · monster rarity 15%+',
+    'основа: рарка до {p} ({m})': 'craft base: rare up to {p} ({m})',
 }

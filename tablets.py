@@ -157,6 +157,7 @@ RULES["Delirium"][0:0] = [(("collectors", "cartographer", "brimming"), 0.75, 1.0
                           (("collectors", "brimming"), 0.6, 0.9), (("collectors", "cartographer"), 0.55, 0.6)]
 DATA_DATE = "21.12.2026"
 # пороги оценки (в divine) — для цвета плашки
+POTENTIAL_MIN = 0.5                  # div: синяя — «основа для крафта», если рарка с её модом стоит от этого
 MIN_CHAOS = 10                       # табличка дешевле — «обычная», в меню поиска её не показываем
 JACKPOT, GOOD, MID = 1.0, 0.3, 0.1   # div: джекпот от 1 div (середина диапазона)
 
@@ -289,6 +290,12 @@ def evaluate(info, db=None):
                 mid = ev["lo"] if ev.get("from") else (ev["lo"] + ev["hi"]) / 2
                 if cpd and mid * cpd < MIN_CHAOS:      # дешевле 10 chaos — не нужна (договорились 01.01.2027)
                     ev["tier"] = "trash"
+                # синяя с ценным модом — основа для крафта: регал / экзальт добавят эффективность и редкость
+                if info.get("rarity") == "magic":
+                    pot = M.craft_potential(info, db, APP_DIR)
+                    if pot and pot[0] >= POTENTIAL_MIN and pot[0] > mid * 2:
+                        ev["potential"] = pot
+                        ev["tier"] = max(ev["tier"], "good", key=_TIER_ORDER.index)
                 ev["src"] = "trade"
                 return ev
         except Exception:
@@ -326,6 +333,10 @@ def label(info, ev, fmt):
     tail = f" · {combo}" if combo else ""
     if not combo and ev.get("rarity"):
         tail = " · " + {"rare": tr("рарная"), "magic": tr("магическая")}[ev["rarity"]]
+    pot = ev.get("potential")
+    if pot:
+        names = " + ".join(NAMES.get(k, k) for k in pot[1][:3])
+        tail += " · " + tr("основа: рарка до {p} ({m})").format(p=fmt(pot[0]), m=names)
     if ev.get("approx"):
         tail += " · " + tr("оценка по модам")
     elif ev.get("src") == "trade":
