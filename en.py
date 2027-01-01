@@ -641,4 +641,6 @@ EN = {
     'ямы + рарки + редкость': 'pits + rares + rarity',
     'Быстрее — клавиша «Поиск в тайнике» (по умолчанию F9): у курсора появится круговое меню — механики лиги и карты; наведи на механику, рядом появятся ценные поиски с ценой с трейда, выбранный программа сама впишет в поиск тайника.': 'Faster: the “Stash search” key (F9 by default) opens a radial menu at the cursor — league mechanics and maps; hover a mechanic to see valuable searches with trade prices, and the app types the one you pick into the stash search.',
     'Поиск в тайнике: таблички и карты (круговое меню)': 'Stash search: tablets and maps (radial menu)',
+    'T15+ · карты 95%+ · эфф. 24%+': 'T15+ · waystones 95%+ · eff. 24%+',
+    'эфф. 10%+ · монстры 15%+': 'eff. 10%+ · monster rarity 15%+',
 }

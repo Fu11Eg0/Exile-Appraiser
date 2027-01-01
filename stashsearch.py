@@ -68,14 +68,46 @@ TABLETS = [
         (("undertaking", "challengers"), "доп. мод + эффективность"), (("undertaking",), "доп. мод карты")]),
 ]
 
-# Карты (вэйстоуны) — по свойствам из сводки тултипа. Пороги — по гайдам фарма (см. waystones.py).
+# Карты (вэйстоуны) — по свойствам из сводки тултипа («Monster Effectiveness: +31%»). Пороги — по гайдам
+# фарма (см. waystones.py) с допуском MAP_SLACK пунктов вниз: карта на 5% слабее гайда — тоже годится.
+MAP_SLACK = 5
+
+
+def ge_regex(n):
+    """Регекс «число ≥ n» для чисел до 999 (без \\d — поиск игры его может не понимать)."""
+    n = max(0, int(n))
+    parts = []
+    if n < 10:
+        parts.append(f"[{n}-9]" if n > 0 else "[0-9]")
+        n = 10
+    if n < 100:
+        t, u = divmod(n, 10)
+        parts.append(f"{t}[{u}-9]" if u else f"{t}[0-9]")
+        if t < 9:
+            parts.append(f"[{t + 1}-9][0-9]")
+        parts.append("[1-9][0-9][0-9]")
+    else:
+        h, r = divmod(n, 100)
+        t, u = divmod(r, 10)
+        parts.append(f"{h}{t}[{u}-9]")
+        if t < 9:
+            parts.append(f"{h}[{t + 1}-9][0-9]")
+        if h < 9:
+            parts.append(f"[{h + 1}-9][0-9][0-9]")
+    return "(" + "|".join(parts) + ")"
+
+
+def _prop(name, n):
+    return f'"{name}: .{ge_regex(n - MAP_SLACK)}%"'
+
+
 MAPS = [
-    ("map_tablets", "фарм табличек", "T15+ · карты 100%+ · эфф. 29%+",
-     '"tier 1[56]" "drop chance: .[1-9][0-9][0-9]%" "effectiveness: .(29|[3-9][0-9]|[1-9][0-9][0-9])%"'),
-    ("map_exp", "фарм Экспедиции", "эфф. 15%+ · монстры 20%+",
-     '"effectiveness: .(1[5-9]|[2-9][0-9]|[1-9][0-9][0-9])%" "monster rarity: .([2-9][0-9]|[1-9][0-9][0-9])%"'),
-    ("map_eff", "эффективность монстров", "30%+", '"effectiveness: .([3-9][0-9]|[1-9][0-9][0-9])%"'),
-    ("map_rarity", "редкость монстров", "50%+", '"monster rarity: .([5-9][0-9]|[1-9][0-9][0-9])%"'),
+    ("map_tablets", "фарм табличек", f"T15+ · карты {100 - MAP_SLACK}%+ · эфф. {29 - MAP_SLACK}%+",
+     '"tier 1[56]" ' + _prop("drop chance", 100) + " " + _prop("effectiveness", 29)),
+    ("map_exp", "фарм Экспедиции", f"эфф. {15 - MAP_SLACK}%+ · монстры {20 - MAP_SLACK}%+",
+     _prop("effectiveness", 15) + " " + _prop("monster rarity", 20)),
+    ("map_eff", "эффективность монстров", f"{30 - MAP_SLACK}%+", _prop("effectiveness", 30)),
+    ("map_rarity", "редкость монстров", f"{50 - MAP_SLACK}%+", _prop("monster rarity", 50)),
 ]
 # Irradiated для фарма (гайды из tablets.py) — в секторе Irradiated, ниже ценных сочетаний
 EXTRA_IRR = [("farm", "для фарма табличек (Maxroll)"), ("farm_exp", "для фарма Экспедиции (Fubgun)")]
@@ -274,10 +306,31 @@ class Menu:
             self.win = None
 
     def toggle(self):
-        if self.shown:
+        # повторное нажатие сразу после открытия не закрывает (дребезг / двойное срабатывание клавиши)
+        if self.shown and time.time() - getattr(self, "_opened", 0) > 0.4:
             self.close()
-        else:
-            self.open()
+            log.info("Меню поиска: закрыто клавишей")
+        elif not self.shown:
+            try:
+                self.open()
+                self._opened = time.time()
+                log.info("Меню поиска: открыто")
+            except Exception:
+                log.exception("Меню поиска не открылось")
+                self.close()
+
+    def _force_top(self):
+        """Поверх игры и оверлея: Tk-флаг «-topmost» у окна без рамки иногда не срабатывает,
+        пока окно не показано, — тогда меню оказывается под игрой и «не открывается»."""
+        if sys.platform != "win32" or self.win is None:
+            return
+        try:
+            u = ctypes.windll.user32
+            hwnd = u.GetParent(self.win.winfo_id()) or self.win.winfo_id()
+            # HWND_TOPMOST, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW
+            u.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010 | 0x0040)
+        except Exception:
+            pass
 
     # --- содержимое секторов ---
     def _items(self, sec):
@@ -336,6 +389,10 @@ class Menu:
         y = min(max(0, py - self.cy), sh - self.H)
         w.geometry(f"{self.W}x{self.H}+{x}+{y}")
         self.win = w
+        w.update_idletasks()
+        w.deiconify()
+        w.lift()
+        self._force_top()
         self._watch(time.time())
 
     def _sector_angles(self, i):
@@ -454,7 +511,10 @@ class Menu:
             return
         if not (-60 <= px <= self.W + 60 and -60 <= py <= self.H + 60) or time.time() - t0 > 25:
             self.close()
+            log.info("Меню поиска: закрыто (курсор ушёл или прошло 25 с)")
             return
+        if time.time() - t0 < 1.0:
+            self._force_top()                  # первые полсекунды игра может перекрыть окно
         self.win.after(150, lambda: self._watch(t0))
 
 
