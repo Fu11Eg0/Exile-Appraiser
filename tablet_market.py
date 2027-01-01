@@ -55,6 +55,7 @@ STALE_DAYS = 3                             # старше — напоминае
 LISTINGS = 20                              # лотов на сочетание модов
 LISTINGS_RICH = 40                         # …на дорогое сочетание (от 0.3 div) — там цена скачет сильнее
 LISTINGS_SINGLE = 10                       # …на одиночный мод и нижнюю границу по редкости
+SINGLE_MIN = 0.2                           # div: одиночный мод дешевле — не «ценный» для оценки рарки
 MAX_AGE_DAYS = 14                          # лот старше двух недель — «забытый», в расчёт не берём
 
 
@@ -177,13 +178,57 @@ CURRENCY_NAMES = {"vaal": "Vaal Orb", "alch": "Orb of Alchemy", "regal": "Regal 
                   "mirror": "Mirror of Kalandra", "artificers": "Artificer's Orb", "fracturing-orb": "Fracturing Orb"}
 
 
-def to_div(amount, cur, db):
+MAJOR = ("divine", "chaos", "exalted")
+
+
+def trade_rates(d, db):
+    """Курс «мелкой» валюты (Orb of Chance, Vaal…) так, как его видит сам трейд. Трейд сортирует лоты
+    по своей цене, поэтому лот за 10 chance, стоящий перед лотом за 80 exalted, дешевле 80 exalted.
+    По таким соседям по всему файлу получаем верх и низ курса. 01.01.2027 poe.ninja давал Orb of Chance
+    0.09 div, а трейд — ~0.02 div: белые Ritual за 10 chance выходили «почти 1 div» и горели джекпотом."""
+    key = ("rates", id(d), getattr(db, "chaos_per_div", None))
+    if _cache.get("rates_key") == key:
+        return _cache["rates"]
+    maj = {"divine": 1.0}
+    if getattr(db, "chaos_per_div", None):
+        maj["chaos"] = 1 / db.chaos_per_div
+    if getattr(db, "ex_per_div", None):
+        maj["exalted"] = 1 / db.ex_per_div
+    ub, lb = {}, {}
+    lists = list((d.get("results") or {}).values()) + list((d.get("waystones") or {}).values())
+    for v in lists:
+        rows = v.get("rows") or []
+        for i, r in enumerate(rows):
+            if r[1] in maj or not r[0]:
+                continue
+            later = [x[0] * maj[x[1]] for x in rows[i + 1:] if x[1] in maj]
+            earlier = [x[0] * maj[x[1]] for x in rows[:i] if x[1] in maj]
+            if later:
+                ub[r[1]] = min(ub.get(r[1], 9e9), min(later) / r[0])
+            if earlier:
+                lb[r[1]] = max(lb.get(r[1], 0.0), max(earlier) / r[0])
+    rates = {}
+    for cur, hi in ub.items():
+        lo = lb.get(cur, 0.0)
+        rates[cur] = (lo + hi) / 2 if 0 < lo <= hi else hi
+    _cache.update(rates_key=key, rates=rates)
+    return rates
+
+
+def to_div(amount, cur, db, rates=None):
     if cur == "divine":
         return float(amount)
     if cur == "chaos" and db.chaos_per_div:
         return amount / db.chaos_per_div
     if cur == "exalted" and db.ex_per_div:
         return amount / db.ex_per_div
+    if rates and cur in rates:
+        name = CURRENCY_NAMES.get(cur)
+        e = next((x for x in db.entries if x["name"] == name), None) if name and db else None
+        v = rates[cur]
+        if e and e.get("value"):
+            v = min(v, e["value"])              # трейд и ninja — берём меньшее: цену не завышаем
+        return amount * v
     name = CURRENCY_NAMES.get(cur)
     if name and db:
         e = next((x for x in db.entries if x["name"] == name), None)
@@ -225,6 +270,7 @@ def evaluate(info, db, app_dir: Path):
         return None
     best = None
     singles = {}
+    rates = trade_rates(d, db)
     for qid, r in d["results"].items():
         ttype, _, c = qid.partition("|")
         combo = [k for k in c.split("+") if k]
@@ -233,7 +279,7 @@ def evaluate(info, db, app_dir: Path):
         key = key_mod(combo)
         rows = []
         for row in fresh(r["rows"], d, 4):
-            p = to_div(row[0], row[1], db)
+            p = to_div(row[0], row[1], db, rates)
             if not p:
                 continue
             rolls = dict(row[3]) if len(row) > 3 and row[3] else {}
@@ -268,13 +314,13 @@ def evaluate(info, db, app_dir: Path):
         mid = lambda e: (e["lo"] + e["hi"]) / 2
         if best is None or mid(ev) > mid(best) or (mid(ev) == mid(best) and len(combo) > len(best["combo"])):
             best = ev
-        if len(combo) == 1:
+        if len(combo) == 1 and ev["lo"] >= SINGLE_MIN:   # дешёвые одиночные моды цену не множат
             singles[combo[0]] = ev
     # Нижняя граница по редкости: любая рарная табличка на трейде стоит не меньше самой дешёвой рарной
     # того же типа (Irradiated: обычные от 3 ex, рарные от ~1c) — пустые и «неценные» рарки не занижаем.
     floor_r = d["results"].get(f"{info['type']}|@{info.get('rarity')}") if info.get("rarity") else None
     if floor_r and floor_r.get("rows"):
-        fp = sorted(p for p in (to_div(row[0], row[1], db) for row in fresh(floor_r["rows"], d, 4)) if p)
+        fp = sorted(p for p in (to_div(row[0], row[1], db, rates) for row in fresh(floor_r["rows"], d, 4)) if p)
         fp = [p for p, _ in drop_bait([(p, None) for p in fp])]
         if fp:
             flo = fp[1] if len(fp) >= 6 else fp[0]

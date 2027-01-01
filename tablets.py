@@ -157,6 +157,7 @@ RULES["Delirium"][0:0] = [(("collectors", "cartographer", "brimming"), 0.75, 1.0
                           (("collectors", "brimming"), 0.6, 0.9), (("collectors", "cartographer"), 0.55, 0.6)]
 DATA_DATE = "21.12.2026"
 # пороги оценки (в divine) — для цвета плашки
+MIN_CHAOS = 10                       # табличка дешевле — «обычная», в меню поиска её не показываем
 JACKPOT, GOOD, MID = 1.0, 0.3, 0.1   # div: джекпот от 1 div (середина диапазона)
 
 
@@ -259,6 +260,9 @@ def parse(lines):
     return {"type": ttype, "mods": mods, "vals": {k: v for k, v in vals.items() if k in mods}, "rarity": rarity}
 
 
+_TIER_ORDER = ["trash", "mid", "good", "jackpot"]
+
+
 def tier_of(lo, hi, floor=False):
     mid = lo if floor else (lo + hi) / 2
     return "jackpot" if mid >= JACKPOT else "good" if mid >= GOOD else "mid" if mid >= MID else "trash"
@@ -273,7 +277,18 @@ def evaluate(info, db=None):
             from paths import DATA_DIR as APP_DIR
             ev = M.evaluate(info, db, APP_DIR)
             if ev:
-                ev["tier"] = tier_of(ev["lo"], ev["hi"], ev["from"])
+                if not ev["combo"]:
+                    # ни одного ценного мода — это «пустая» табличка: её цена — самый дешёвый рынок, а не
+                    # середина шести лотов (там попадаются лоты продавцов «на авось» по 1+ div). Джекпотом
+                    # такая не бывает (белая — заготовка под крафт, может стоить «хорошо», но не джекпот).
+                    ev["hi"] = ev["lo"]
+                    ev["tier"] = min(tier_of(ev["lo"], ev["lo"]), "good", key=_TIER_ORDER.index)
+                else:
+                    ev["tier"] = tier_of(ev["lo"], ev["hi"], ev["from"])
+                cpd = getattr(db, "chaos_per_div", None)
+                mid = ev["lo"] if ev.get("from") else (ev["lo"] + ev["hi"]) / 2
+                if cpd and mid * cpd < MIN_CHAOS:      # дешевле 10 chaos — не нужна (договорились 01.01.2027)
+                    ev["tier"] = "trash"
                 ev["src"] = "trade"
                 return ev
         except Exception:

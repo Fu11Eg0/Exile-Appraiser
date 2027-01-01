@@ -1473,6 +1473,7 @@ class App:
         import gamelang
         if getattr(self, "_stash", None) is None:
             self._stash = stashsearch.Menu(self.root, self._stash_pick)
+        self._stash.db = self.db
         lang = gamelang.current()
         self._stash.warn = None if lang in (None, "en") else \
             tr("Строки поиска английские — в клиенте на другом языке тайник их не найдёт")
@@ -1488,7 +1489,7 @@ class App:
             except Exception:
                 log.exception("Поиск в тайнике не вписался")
                 ok = False
-            name = next((n for k, n, _p, _s in stashsearch.PRESETS if k == key), key)
+            name = stashsearch.name_for(key)
             log.info("Поиск в тайнике: %s → %s", name, "вписан" if ok else "не вышло")
             if not ok:
                 self.q.put(("msg", tr("Не получилось вписать поиск — открой игру и тайник и попробуй ещё раз"),

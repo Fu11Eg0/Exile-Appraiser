@@ -186,6 +186,7 @@ def evaluate(info, db, app_dir):
     if not d or not db or not d.get("waystones"):
         return None
     seen, rows = set(), []
+    rates = M.trade_rates(d, db)
     for r in d["waystones"].values():
         for row in M.fresh(r.get("rows") or [], d, 11):
             if row[2] != info["tier"]:
@@ -194,7 +195,7 @@ def evaluate(info, db, app_dir):
             if k in seen:
                 continue
             seen.add(k)
-            p = M.to_div(row[0], row[1], db)
+            p = M.to_div(row[0], row[1], db, rates)
             if p:
                 rows.append((p, dict(zip(STATS, row[3:9]))))
     if not rows:
